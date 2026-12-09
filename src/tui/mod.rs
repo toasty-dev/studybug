@@ -108,7 +108,7 @@ fn install_panic_hook() {
 #[cfg(test)]
 mod tests {
     use super::app::{Action, App, Focus, SettingsField, StartOptions, Tab, TreeRow, UiEvent};
-    use crate::config::{Config, Paths, Secrets};
+    use crate::config::{Config, Paths, ProviderConfig, Secrets};
     use crate::model::{LessonSummary, Phase, QuestionSpec};
     use crate::session::SessionView;
     use ratatui::Terminal;
@@ -246,6 +246,37 @@ mod tests {
         key(&mut app, KeyCode::Char('b'));
         key(&mut app, KeyCode::Char('c'));
         assert_eq!(app.settings.model.text(), "abc");
+    }
+
+    #[tokio::test]
+    async fn settings_loads_a_configured_provider_from_a_chip() {
+        let (mut app, _dir) = fixture();
+        app.config.providers.insert(
+            "second".to_owned(),
+            ProviderConfig {
+                base_url: "https://second.example/v1".to_owned(),
+                model: "second-model".to_owned(),
+                api_key_env: "SECOND_KEY".to_owned(),
+                headers: std::collections::BTreeMap::default(),
+            },
+        );
+        let _ = screen(&mut app, 120, 40);
+        let hit = app
+            .hitboxes
+            .iter()
+            .find(|hit| matches!(&hit.action, Action::LoadProvider(name) if name == "second"))
+            .cloned()
+            .expect("provider chip");
+        let mouse = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: hit.rect.x,
+            row: hit.rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.handle_ui_event(UiEvent::Input(Event::Mouse(mouse)));
+        assert_eq!(app.settings.provider.text(), "second");
+        assert_eq!(app.settings.base_url.text(), "https://second.example/v1");
+        assert_eq!(app.settings.model.text(), "second-model");
     }
 
     #[tokio::test]

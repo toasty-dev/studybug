@@ -206,7 +206,11 @@ impl Config {
             base_url,
             model,
             api_key,
-            headers: provider.headers.clone(),
+            headers: provider
+                .headers
+                .iter()
+                .map(|(name, value)| (name.clone(), expand_env(value)))
+                .collect(),
         })
     }
 

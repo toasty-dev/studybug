@@ -70,7 +70,7 @@ api_key_env = "GATEWAY_KEY"
 X-Organization = "studybug"
 ```
 
-The active provider is the one named by the top-level `provider` key. Other provider tables are preserved when you save from Settings.
+The active provider is the one named by the top-level `provider` key. Other provider tables are preserved when you save from Settings. Configured providers appear as chips under the Provider field; click one to load its URL, model, and key variable, then save to make it active.
 
 ## Web research and MCP
 
@@ -169,7 +169,7 @@ Every model reply must be JSON; StudyBug validates four distinct options and one
 ## Design limits
 
 - No streaming yet; long calls show a spinner and status line.
-- One active provider at a time. Additional providers are kept in the config file.
+- One active provider per session. Additional providers are kept in the config file and can be loaded from the chips in Settings.
 - The terminal interface needs a real interactive terminal; mouse capture and alternate screen are enabled.
 - PDF and DOCX import shell out to `pdftotext` and `unzip`.
 - Research quality depends on the configured model and web tools. Without a tool, URLs are left unverified.

@@ -1501,6 +1501,40 @@ impl App {
                     action: Action::Focus(Focus::Setting(field)),
                 });
             }
+            if field == SettingsField::Provider {
+                let chip_y = input_y + i32::from(input_height);
+                if chip_y >= i32::from(fields_area.y) && chip_y < i32::from(fields_area.bottom()) {
+                    let current = self.settings.provider.text().trim().to_owned();
+                    let mut chip_x = x;
+                    for name in self.config.providers.keys() {
+                        let label = format!(" {name} ");
+                        let chip_width = u16::try_from(label.chars().count()).unwrap_or(1);
+                        if chip_x.saturating_add(chip_width) > x.saturating_add(width) {
+                            break;
+                        }
+                        let style = if name == &current {
+                            Style::default()
+                                .fg(theme::ACCENT)
+                                .bg(theme::SELECTED)
+                                .add_modifier(Modifier::BOLD)
+                        } else {
+                            Style::default().fg(theme::TEAL).bg(theme::BACKDROP)
+                        };
+                        let rect = Rect {
+                            x: chip_x,
+                            y: chip_y as u16,
+                            width: chip_width,
+                            height: 1,
+                        };
+                        frame.render_widget(Paragraph::new(Span::styled(label, style)), rect);
+                        self.hitboxes.push(Hitbox {
+                            rect,
+                            action: Action::LoadProvider(name.clone()),
+                        });
+                        chip_x = chip_x.saturating_add(chip_width + 1);
+                    }
+                }
+            }
             y += i32::from(block_height);
         }
         let profile_title_y = y;
@@ -1721,7 +1755,7 @@ impl App {
                     Style::default().fg(theme::TEXT),
                 )),
                 Line::from(Span::styled(
-                    "You can resume the lesson from the library and practise again.",
+                    "You can resume the lesson from the library.",
                     Style::default().fg(theme::MUTED),
                 )),
             ]),

@@ -253,9 +253,12 @@ impl Store {
         let stamp = chrono::Local::now().format("%Y-%m-%d-%H%M%S").to_string();
         let slug = slugify(title_hint);
         if slug == "untitled" {
-            format!("{stamp}-{}", &subject.slug[..subject.slug.len().min(24)])
+            format!(
+                "{stamp}-{}",
+                subject.slug.chars().take(24).collect::<String>()
+            )
         } else {
-            format!("{stamp}-{}", &slug[..slug.len().min(40)])
+            format!("{stamp}-{}", slug.chars().take(40).collect::<String>())
         }
     }
 
@@ -322,7 +325,10 @@ impl Store {
         for (index, record) in lesson.answers.iter().enumerate() {
             let number = index + 1;
             let concept = slugify(&record.concept);
-            let name = format!("{number:03}-{}.json", &concept[..concept.len().min(40)]);
+            let name = format!(
+                "{number:03}-{}.json",
+                concept.chars().take(40).collect::<String>()
+            );
             let json = serde_json::to_vec_pretty(record)?;
             atomic_write(&dir.join(name), &json)?;
         }
@@ -338,7 +344,10 @@ impl Store {
         fs::create_dir_all(&path)?;
         let number = lesson.answers.len() + 1;
         let concept = slugify(&record.concept);
-        let name = format!("{number:03}-{}.json", &concept[..concept.len().min(40)]);
+        let name = format!(
+            "{number:03}-{}.json",
+            concept.chars().take(40).collect::<String>()
+        );
         let json = serde_json::to_vec_pretty(&record)?;
         atomic_write(&path.join(&name), &json)?;
         lesson.answers.push(record);
@@ -815,8 +824,8 @@ pub fn slugify(value: &str) -> String {
     let mut out = String::new();
     let mut previous_dash = false;
     for character in value.chars() {
-        if character.is_ascii_alphanumeric() {
-            out.push(character.to_ascii_lowercase());
+        if character.is_alphanumeric() {
+            out.extend(character.to_lowercase());
             previous_dash = false;
         } else if (character.is_whitespace() || character == '-' || character == '_')
             && !out.is_empty()
@@ -830,7 +839,10 @@ pub fn slugify(value: &str) -> String {
     if trimmed.is_empty() {
         "untitled".to_owned()
     } else {
-        trimmed[..trimmed.len().min(60)]
+        trimmed
+            .chars()
+            .take(60)
+            .collect::<String>()
             .trim_end_matches('-')
             .to_owned()
     }
@@ -930,6 +942,7 @@ mod tests {
         );
         assert_eq!(slugify("!!!"), "untitled");
         assert_eq!(slugify("C++ / Rust"), "c-rust");
+        assert_eq!(slugify("Matemáticas"), "matemáticas");
     }
 
     #[test]

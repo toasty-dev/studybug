@@ -351,6 +351,15 @@ mod tests {
         if !fixture.exists() {
             return;
         }
+        if std::process::Command::new("python3")
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_err()
+        {
+            return;
+        }
         let config = McpServerConfig {
             name: "mock".to_owned(),
             command: "python3".to_owned(),

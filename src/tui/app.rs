@@ -106,6 +106,7 @@ pub(super) enum Action {
     SettingsSave,
     SettingsTest,
     SettingsClearKey,
+    LoadProvider(String),
     TreeRow(usize),
     ReviewRow(usize),
     MapRow(usize),
@@ -494,6 +495,9 @@ impl App {
                 self.busy = false;
                 self.hint_text = Some(text);
                 self.hint_remaining = remaining;
+                if let Some(view) = self.view.as_mut() {
+                    view.hint_available = remaining > 0;
+                }
             }
             SessionEvent::Error(message) => {
                 self.busy = false;
@@ -935,6 +939,17 @@ impl App {
             Action::SettingsSave => self.save_settings(),
             Action::SettingsTest => self.test_connection(),
             Action::SettingsClearKey => self.clear_stored_key(),
+            Action::LoadProvider(name) => {
+                if let Some(provider) = self.config.providers.get(&name).cloned() {
+                    self.settings.provider.set_text(&name);
+                    self.settings.base_url.set_text(&provider.base_url);
+                    self.settings.model.set_text(&provider.model);
+                    self.settings.key_env.set_text(&provider.api_key_env);
+                    self.settings.api_key.clear();
+                    self.settings_ok = true;
+                    self.settings_status = format!("Loaded provider {name}.");
+                }
+            }
             Action::TreeRow(index) => {
                 if let Err(error) = self.select_tree_row(index) {
                     self.toast(format!("Could not open that item: {error:#}"));
@@ -1041,6 +1056,9 @@ impl App {
     }
 
     fn start_new_lesson(&mut self) {
+        if self.busy {
+            return;
+        }
         if self.tutor.is_none() {
             self.toast("Set up a model provider in Settings first.");
             self.tab = Tab::Settings;
@@ -1101,6 +1119,9 @@ impl App {
     }
 
     fn resume_lesson(&mut self, path: &Path) {
+        if self.busy {
+            return;
+        }
         let Some(tutor) = self.tutor.clone() else {
             self.toast("Set up a model provider in Settings first.");
             self.tab = Tab::Settings;
