@@ -108,17 +108,28 @@ fn install_panic_hook() {
 #[cfg(test)]
 mod tests {
     use super::app::{Action, App, Focus, SettingsField, StartOptions, Tab, TreeRow, UiEvent};
+    use crate::agents::{
+        FeedbackRequest, FollowupRequest, MeasureRequest, PlanRequest, PracticeRequest,
+        ProbeRequest, ReasoningRequest, RepairRequest, ResearchRequest, Tutor,
+    };
     use crate::config::{Config, Paths, ProviderConfig, Secrets};
-    use crate::model::{LessonSummary, Phase, QuestionSpec};
+    use crate::model::{
+        Concept, Importance, LessonPlan, LessonSummary, MeasurePlan, Phase, QuestionSpec,
+        ResearchBrief,
+    };
     use crate::session::SessionView;
+    use async_trait::async_trait;
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{
         Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
     };
     use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::time::timeout;
 
-    fn fixture() -> (App, tempfile::TempDir) {
+    fn fixture_with_events() -> (App, tempfile::TempDir, tokio::sync::mpsc::Receiver<UiEvent>) {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths {
             config_dir: dir.path().join("config"),
@@ -129,7 +140,7 @@ mod tests {
             workspace: dir.path().join("workspace"),
             ..Config::default()
         };
-        let (ui_tx, _ui_rx) = tokio::sync::mpsc::channel(16);
+        let (ui_tx, ui_rx) = tokio::sync::mpsc::channel(64);
         let app = App::new(
             paths,
             config,
@@ -138,7 +149,137 @@ mod tests {
             StartOptions::default(),
         )
         .unwrap();
+        (app, dir, ui_rx)
+    }
+
+    fn fixture() -> (App, tempfile::TempDir) {
+        let (app, dir, _events) = fixture_with_events();
         (app, dir)
+    }
+
+    struct MeasureOnlyTutor;
+
+    fn sample_question(prompt: &str) -> QuestionSpec {
+        QuestionSpec {
+            prompt: prompt.to_owned(),
+            options: vec![
+                "one".to_owned(),
+                "two".to_owned(),
+                "three".to_owned(),
+                "four".to_owned(),
+            ],
+            correct_index: 0,
+            explanation: "one is correct".to_owned(),
+            concept: "vectors".to_owned(),
+            hints: Vec::new(),
+            difficulty: 1,
+        }
+    }
+
+    #[async_trait]
+    impl Tutor for MeasureOnlyTutor {
+        async fn measure(&self, _request: MeasureRequest) -> anyhow::Result<MeasurePlan> {
+            Ok(MeasurePlan {
+                concepts: vec![Concept {
+                    name: "vectors".to_owned(),
+                    why: "the lesson needs them".to_owned(),
+                    importance: Importance::Critical,
+                    status: crate::model::ConceptStatus::Unknown,
+                    evidence: Vec::new(),
+                }],
+                questions: vec![sample_question("wired diagnostic question")],
+            })
+        }
+
+        async fn probe(&self, _request: ProbeRequest) -> anyhow::Result<QuestionSpec> {
+            anyhow::bail!("probe is not used in this test")
+        }
+
+        async fn research(&self, _request: ResearchRequest) -> anyhow::Result<ResearchBrief> {
+            anyhow::bail!("research is not used in this test")
+        }
+
+        async fn plan(&self, _request: PlanRequest) -> anyhow::Result<LessonPlan> {
+            anyhow::bail!("plan is not used in this test")
+        }
+
+        async fn repair(
+            &self,
+            _request: RepairRequest,
+        ) -> anyhow::Result<crate::model::RepairResponse> {
+            anyhow::bail!("repair is not used in this test")
+        }
+
+        async fn practice_pool(
+            &self,
+            _request: PracticeRequest,
+        ) -> anyhow::Result<crate::model::PracticePool> {
+            anyhow::bail!("practice is not used in this test")
+        }
+
+        async fn practice_feedback(
+            &self,
+            _request: FeedbackRequest,
+        ) -> anyhow::Result<crate::model::PracticeFeedback> {
+            anyhow::bail!("feedback is not used in this test")
+        }
+
+        async fn practice_followup(
+            &self,
+            _request: FollowupRequest,
+        ) -> anyhow::Result<QuestionSpec> {
+            anyhow::bail!("follow-up is not used in this test")
+        }
+
+        async fn reason(
+            &self,
+            _request: ReasoningRequest,
+        ) -> anyhow::Result<crate::model::ReasoningReport> {
+            anyhow::bail!("reasoning is not used in this test")
+        }
+    }
+
+    #[tokio::test]
+    async fn starting_a_lesson_wires_the_ui_to_the_session_actor() {
+        let (mut app, _dir, mut events) = fixture_with_events();
+        app.tab = Tab::Study;
+        app.tutor = Some(Arc::new(MeasureOnlyTutor));
+        app.subject.set_text("Geometry");
+        app.goal.set_text("Understand vectors");
+        let _ = screen(&mut app, 120, 40);
+        let hit = app
+            .hitboxes
+            .iter()
+            .find(|hit| matches!(hit.action, Action::StartLesson))
+            .cloned()
+            .expect("start button");
+        let mouse = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: hit.rect.x + 2,
+            row: hit.rect.y + 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.handle_ui_event(UiEvent::Input(Event::Mouse(mouse)));
+        assert!(app.busy);
+        loop {
+            let event = timeout(Duration::from_secs(5), events.recv())
+                .await
+                .expect("timed out waiting for the session view")
+                .expect("event channel closed");
+            app.handle_ui_event(event);
+            if app.view.is_some() {
+                break;
+            }
+        }
+        let view = app.view.as_ref().unwrap();
+        assert_eq!(view.phase, Phase::Measure);
+        assert_eq!(
+            view.question
+                .as_ref()
+                .map(|question| question.prompt.as_str()),
+            Some("wired diagnostic question")
+        );
+        assert!(!app.busy);
     }
 
     fn screen(app: &mut App, width: u16, height: u16) -> String {
