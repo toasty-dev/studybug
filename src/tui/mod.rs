@@ -315,7 +315,8 @@ mod tests {
         assert!(text.contains("Settings"));
         assert!(text.contains("Workspace"));
         assert!(text.contains("Provider"));
-        assert!(text.contains("MCP servers"));
+        assert!(text.contains("API style"));
+        assert!(text.contains("API key file"));
     }
 
     #[tokio::test]
@@ -399,6 +400,7 @@ mod tests {
                 model: "second-model".to_owned(),
                 api_key_env: "SECOND_KEY".to_owned(),
                 headers: std::collections::BTreeMap::default(),
+                ..ProviderConfig::default()
             },
         );
         let _ = screen(&mut app, 120, 40);

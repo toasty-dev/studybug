@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use studybug::agents::{LearnerContext, LlmTutor, MeasureRequest, Tutor};
-use studybug::config::ResolvedProvider;
+use studybug::config::{ApiKind, ResolvedProvider};
 use studybug::llm::LlmClient;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -56,6 +56,55 @@ async fn mock_server(body: String) -> String {
 }
 
 #[tokio::test]
+async fn anthropic_measure_round_trips_over_http() {
+    let plan = serde_json::json!({
+        "concepts": [
+            {"name": "rectangles", "why": "layout splits rects", "importance": "critical"}
+        ],
+        "questions": [
+            {
+                "concept": "rectangles",
+                "prompt": "Which columns does a rect at x=2 with width=3 cover?",
+                "options": ["2, 3, 4", "2, 3", "3, 4, 5", "2, 3, 4, 5"],
+                "correct_index": 0,
+                "explanation": "The right edge is exclusive."
+            }
+        ]
+    });
+    let body = serde_json::json!({
+        "type": "message",
+        "content": [{"type": "text", "text": plan.to_string()}],
+        "stop_reason": "end_turn"
+    })
+    .to_string();
+    let base_url = mock_server(body).await;
+    let provider = ResolvedProvider {
+        name: "mock-anthropic".to_owned(),
+        kind: ApiKind::Anthropic,
+        base_url,
+        model: "test-model".to_owned(),
+        api_key: Some("test-key".to_owned()),
+        thinking: false,
+        headers: BTreeMap::new(),
+    };
+    let client = Arc::new(LlmClient::new(provider).unwrap());
+    let tutor = LlmTutor::new(client, Vec::new());
+    let plan = tutor
+        .measure(MeasureRequest {
+            context: LearnerContext {
+                subject: "Terminal UIs".to_owned(),
+                goal: "Understand rects".to_owned(),
+                reasoning: String::new(),
+                imported: None,
+            },
+        })
+        .await
+        .unwrap();
+    assert_eq!(plan.concepts[0].name, "rectangles");
+    assert_eq!(plan.questions[0].options.len(), 4);
+}
+
+#[tokio::test]
 async fn llm_tutor_measure_round_trips_over_http() {
     let plan = serde_json::json!({
         "concepts": [
@@ -78,9 +127,11 @@ async fn llm_tutor_measure_round_trips_over_http() {
     let base_url = mock_server(body).await;
     let provider = ResolvedProvider {
         name: "mock".to_owned(),
+        kind: ApiKind::Openai,
         base_url,
         model: "test-model".to_owned(),
         api_key: Some("test-key".to_owned()),
+        thinking: false,
         headers: BTreeMap::new(),
     };
     let client = Arc::new(LlmClient::new(provider).unwrap());

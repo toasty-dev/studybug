@@ -44,12 +44,23 @@ fn default_provider_name() -> String {
     "default".to_owned()
 }
 
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ApiKind {
+    #[default]
+    Openai,
+    Anthropic,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct ProviderConfig {
+    pub kind: ApiKind,
     pub base_url: String,
     pub model: String,
     pub api_key_env: String,
+    pub api_key_file: String,
+    pub thinking: bool,
     pub headers: BTreeMap<String, String>,
 }
 
@@ -110,9 +121,11 @@ pub struct Secrets {
 #[derive(Clone, Debug)]
 pub struct ResolvedProvider {
     pub name: String,
+    pub kind: ApiKind,
     pub base_url: String,
     pub model: String,
     pub api_key: Option<String>,
+    pub thinking: bool,
     pub headers: BTreeMap<String, String>,
 }
 
@@ -198,14 +211,19 @@ impl Config {
         if api_key.is_none() && !provider.api_key_env.trim().is_empty() {
             api_key = env_value(provider.api_key_env.trim());
         }
+        if api_key.is_none() && !provider.api_key_file.trim().is_empty() {
+            api_key = Some(read_api_key_file(provider.api_key_file.trim())?);
+        }
         if api_key.is_none() {
             api_key = secrets.api_keys.get(&self.provider).cloned();
         }
         Ok(ResolvedProvider {
             name: self.provider.clone(),
+            kind: provider.kind,
             base_url,
             model,
             api_key,
+            thinking: provider.thinking,
             headers: provider
                 .headers
                 .iter()
@@ -270,6 +288,23 @@ pub fn load_all(paths: &Paths) -> Result<(Config, Secrets)> {
     Ok((Config::load(paths)?, Secrets::load(paths)?))
 }
 
+fn read_api_key_file(value: &str) -> Result<String> {
+    let path = if let Some(rest) = value.strip_prefix("~/") {
+        dirs::home_dir()
+            .context("cannot find a home directory")?
+            .join(rest)
+    } else {
+        PathBuf::from(value)
+    };
+    let text = fs::read_to_string(&path)
+        .with_context(|| format!("reading API key file {}", path.display()))?;
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_owned)
+        .with_context(|| format!("API key file {} is empty", path.display()))
+}
+
 pub fn expand_env(value: &str) -> String {
     if let Some(name) = value
         .strip_prefix("${")
@@ -308,6 +343,7 @@ mod tests {
                 model: "example-model".to_owned(),
                 api_key_env: "EXAMPLE_KEY".to_owned(),
                 headers: BTreeMap::new(),
+                ..ProviderConfig::default()
             },
         );
         config.mcp.push(McpServerConfig {
@@ -356,6 +392,7 @@ mod tests {
                 model: "model".to_owned(),
                 api_key_env: "STUDYBUG_TEST_KEY_NEVER_SET".to_owned(),
                 headers: BTreeMap::new(),
+                ..ProviderConfig::default()
             },
         );
         let mut secrets = Secrets::default();
@@ -368,6 +405,27 @@ mod tests {
         assert_eq!(resolved.api_key.as_deref(), Some("from-env"));
         let stored = config.resolve_provider_with(&secrets, |_| None).unwrap();
         assert_eq!(stored.api_key.as_deref(), Some("stored"));
+    }
+
+    #[test]
+    fn key_file_uses_the_first_non_empty_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let key_file = dir.path().join("keys");
+        fs::write(&key_file, "\nfirst-key\nsecond-key\n").unwrap();
+        let mut config = Config::default();
+        config.providers.insert(
+            "default".to_owned(),
+            ProviderConfig {
+                base_url: "https://api.example.com/v1".to_owned(),
+                model: "model".to_owned(),
+                api_key_file: key_file.display().to_string(),
+                ..ProviderConfig::default()
+            },
+        );
+        let resolved = config
+            .resolve_provider_with(&Secrets::default(), |_| None)
+            .unwrap();
+        assert_eq!(resolved.api_key.as_deref(), Some("first-key"));
     }
 
     #[test]

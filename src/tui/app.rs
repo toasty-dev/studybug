@@ -52,20 +52,24 @@ impl Tab {
 pub(super) enum SettingsField {
     Workspace,
     Provider,
+    Kind,
     BaseUrl,
     Model,
     KeyEnv,
+    KeyFile,
     ApiKey,
     Mcp,
 }
 
 impl SettingsField {
-    pub(super) const ALL: [SettingsField; 7] = [
+    pub(super) const ALL: [SettingsField; 9] = [
         SettingsField::Workspace,
         SettingsField::Provider,
+        SettingsField::Kind,
         SettingsField::BaseUrl,
         SettingsField::Model,
         SettingsField::KeyEnv,
+        SettingsField::KeyFile,
         SettingsField::ApiKey,
         SettingsField::Mcp,
     ];
@@ -142,9 +146,11 @@ pub(super) enum TreeRow {
 pub(super) struct SettingsForm {
     pub workspace: TextInput,
     pub provider: TextInput,
+    pub kind: TextInput,
     pub base_url: TextInput,
     pub model: TextInput,
     pub key_env: TextInput,
+    pub key_file: TextInput,
     pub api_key: TextInput,
     pub mcp: TextInput,
 }
@@ -156,20 +162,29 @@ impl SettingsForm {
         workspace.set_text(&config.workspace.display().to_string());
         let mut provider = TextInput::single("provider name");
         provider.set_text(&config.provider);
+        let mut kind = TextInput::single("openai or anthropic");
+        kind.set_text(match active.kind {
+            crate::config::ApiKind::Openai => "openai",
+            crate::config::ApiKind::Anthropic => "anthropic",
+        });
         let mut base_url = TextInput::single("https://api.example.com/v1");
         base_url.set_text(&active.base_url);
         let mut model = TextInput::single("model name");
         model.set_text(&active.model);
         let mut key_env = TextInput::single("API_KEY_ENV");
         key_env.set_text(&active.api_key_env);
+        let mut key_file = TextInput::single("path to a key file (optional)");
+        key_file.set_text(&active.api_key_file);
         let mut mcp = TextInput::multiline("[]");
         mcp.set_text(&config.mcp_json().unwrap_or_else(|_| "[]".to_owned()));
         Self {
             workspace,
             provider,
+            kind,
             base_url,
             model,
             key_env,
+            key_file,
             api_key: TextInput::masked("stored locally"),
             mcp,
         }
@@ -179,9 +194,11 @@ impl SettingsForm {
         match field {
             SettingsField::Workspace => &mut self.workspace,
             SettingsField::Provider => &mut self.provider,
+            SettingsField::Kind => &mut self.kind,
             SettingsField::BaseUrl => &mut self.base_url,
             SettingsField::Model => &mut self.model,
             SettingsField::KeyEnv => &mut self.key_env,
+            SettingsField::KeyFile => &mut self.key_file,
             SettingsField::ApiKey => &mut self.api_key,
             SettingsField::Mcp => &mut self.mcp,
         }
@@ -202,10 +219,21 @@ impl SettingsForm {
             .map_or_else(std::collections::BTreeMap::new, |provider| {
                 provider.headers.clone()
             });
+        let kind = match self.kind.text().trim().to_lowercase().as_str() {
+            "openai" => crate::config::ApiKind::Openai,
+            "anthropic" => crate::config::ApiKind::Anthropic,
+            other => bail!("API style must be openai or anthropic, not {other:?}"),
+        };
         let provider = ProviderConfig {
+            kind,
             base_url: self.base_url.text().trim().to_owned(),
             model: self.model.text().trim().to_owned(),
             api_key_env: self.key_env.text().trim().to_owned(),
+            api_key_file: self.key_file.text().trim().to_owned(),
+            thinking: old
+                .providers
+                .get(&provider_name)
+                .is_some_and(|provider| provider.thinking),
             headers,
         };
         let mut config = old.clone();
@@ -942,9 +970,14 @@ impl App {
             Action::LoadProvider(name) => {
                 if let Some(provider) = self.config.providers.get(&name).cloned() {
                     self.settings.provider.set_text(&name);
+                    self.settings.kind.set_text(match provider.kind {
+                        crate::config::ApiKind::Openai => "openai",
+                        crate::config::ApiKind::Anthropic => "anthropic",
+                    });
                     self.settings.base_url.set_text(&provider.base_url);
                     self.settings.model.set_text(&provider.model);
                     self.settings.key_env.set_text(&provider.api_key_env);
+                    self.settings.key_file.set_text(&provider.api_key_file);
                     self.settings.api_key.clear();
                     self.settings_ok = true;
                     self.settings_status = format!("Loaded provider {name}.");

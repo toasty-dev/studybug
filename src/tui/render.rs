@@ -1436,8 +1436,11 @@ impl App {
             "stored key · blank keeps it".to_owned()
         } else {
             let env = self.settings.key_env.text().trim().to_owned();
+            let key_file = self.settings.key_file.text().trim().to_owned();
             if !env.is_empty() && std::env::var(&env).is_ok() {
                 format!("using {env}")
+            } else if !key_file.is_empty() {
+                "using key file".to_owned()
             } else {
                 "not set".to_owned()
             }
@@ -1454,9 +1457,11 @@ impl App {
             let labels = [
                 (SettingsField::Workspace, "Workspace"),
                 (SettingsField::Provider, "Provider"),
+                (SettingsField::Kind, "API style"),
                 (SettingsField::BaseUrl, "Base URL"),
                 (SettingsField::Model, "Model"),
                 (SettingsField::KeyEnv, "API key environment variable"),
+                (SettingsField::KeyFile, "API key file"),
                 (SettingsField::ApiKey, "API key"),
                 (SettingsField::Mcp, "MCP servers (JSON)"),
             ];

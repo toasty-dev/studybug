@@ -377,6 +377,7 @@ impl LlmTutor {
             json!({"role": "user", "content": user}),
         ];
         let mut seen_urls: BTreeSet<String> = BTreeSet::new();
+        let mut used_tools: BTreeSet<String> = BTreeSet::new();
         let mut final_text = String::new();
         let mut tools_enabled = true;
         for _ in 0..6 {
@@ -408,6 +409,7 @@ impl LlmTutor {
                 "tool_calls": calls_json,
             }));
             for call in &outcome.tool_calls {
+                used_tools.insert(call.name.clone());
                 let result = self
                     .execute_tool(call, &mut toolbox)
                     .await
@@ -449,6 +451,16 @@ impl LlmTutor {
             .finalize_json(&mut messages, &final_text, max_tokens, validate)
             .await?;
         mark_verified(&mut brief, &seen_urls);
+        if used_tools.is_empty() {
+            if !toolbox.is_empty() {
+                notes.push("Web tools were available but the model did not call them.".to_owned());
+            }
+        } else {
+            notes.push(format!(
+                "Tools used: {}",
+                used_tools.into_iter().collect::<Vec<_>>().join(", ")
+            ));
+        }
         brief.notes.extend(notes);
         Ok(brief)
     }
@@ -529,7 +541,7 @@ impl Tutor for LlmTutor {
         );
         let mut plan: MeasurePlan = self
             .client
-            .ask_json(MEASURE_SYSTEM, &user, 2600, 0.45, |value: &MeasurePlan| {
+            .ask_json(MEASURE_SYSTEM, &user, 9000, 0.45, |value: &MeasurePlan| {
                 let mut normalized = value.clone();
                 normalized.normalize();
                 normalized.validate()
@@ -571,7 +583,7 @@ impl Tutor for LlmTutor {
         );
         let mut question: QuestionSpec = self
             .client
-            .ask_json(PROBE_SYSTEM, &user, 1100, 0.45, |value: &QuestionSpec| {
+            .ask_json(PROBE_SYSTEM, &user, 4500, 0.45, |value: &QuestionSpec| {
                 value.validate()
             })
             .await?;
@@ -586,7 +598,7 @@ impl Tutor for LlmTutor {
             request.context.block(),
             request.measure_summary
         );
-        self.research_with_tools(RESEARCH_SYSTEM, &user, 3600).await
+        self.research_with_tools(RESEARCH_SYSTEM, &user, 9000).await
     }
 
     async fn plan(&self, request: PlanRequest) -> Result<LessonPlan> {
@@ -624,7 +636,7 @@ impl Tutor for LlmTutor {
         );
         let mut plan: LessonPlan = self
             .client
-            .ask_json(PLAN_SYSTEM, &user, 5200, 0.35, |value: &LessonPlan| {
+            .ask_json(PLAN_SYSTEM, &user, 14000, 0.35, |value: &LessonPlan| {
                 let mut normalized = value.clone();
                 normalized.normalize();
                 normalized.validate()

@@ -32,7 +32,7 @@ cargo fmt --check
 
 ## Configure a model
 
-StudyBug talks to any OpenAI-compatible chat completions endpoint. Open **Settings** in the app, or write `~/.config/studybug/config.toml`:
+StudyBug talks to OpenAI-compatible chat completions endpoints and Anthropic-compatible Messages endpoints. Open **Settings** in the app, or write `~/.config/studybug/config.toml`:
 
 ```toml
 workspace = "/home/you/Documents/StudyBug"
@@ -44,7 +44,22 @@ model = "deepseek-chat"
 api_key_env = "DEEPSEEK_API_KEY"
 ```
 
-`api_key_env` names an environment variable. The key can also be entered once in Settings; it is written to `secrets.toml` with owner-only permissions. Precedence: `STUDYBUG_API_KEY`, then the provider's `api_key_env`, then the stored secret.
+An OpenCode Go subscription uses the Anthropic wire format:
+
+```toml
+provider = "opencode"
+
+[providers.opencode]
+kind = "anthropic"
+base_url = "https://opencode.ai/inference/go/anthropic"
+model = "deepseek-v4.1-flash"
+api_key_file = "/home/you/opencode-go-key"
+thinking = false
+```
+
+`kind` is `openai` (the default) or `anthropic`. `api_key_env` names an environment variable. `api_key_file` reads the first non-empty line of a file, so a file containing multiple keys uses the first. The key can also be entered once in Settings; it is written to `secrets.toml` with owner-only permissions. Precedence: `STUDYBUG_API_KEY`, then `api_key_env`, then `api_key_file`, then the stored secret.
+
+`thinking = false` sends `{"type":"disabled"}` to Anthropic-style endpoints. This is the default and prevents a reasoning model from spending its whole output budget before producing the requested JSON. Set `thinking = true` to let the provider use its default reasoning behaviour.
 
 Environment overrides for quick experiments: `STUDYBUG_BASE_URL`, `STUDYBUG_MODEL`, `STUDYBUG_API_KEY`, and `STUDYBUG_CONFIG_DIR`.
 
@@ -52,11 +67,11 @@ Common endpoints:
 
 | Provider | Base URL | Notes |
 |---|---|---|
-| DeepSeek | `https://api.deepseek.com/v1` | `api_key_env = "DEEPSEEK_API_KEY"` |
+| DeepSeek | `https://api.deepseek.com/v1` | `kind = "openai"`, `api_key_env = "DEEPSEEK_API_KEY"` |
+| OpenCode Go | `https://opencode.ai/inference/go/anthropic` | `kind = "anthropic"`, model `deepseek-v4.1-flash`, key file `~/opencode-go-key` |
 | OpenRouter | `https://openrouter.ai/api/v1` | use the model id from your OpenRouter account |
 | Ollama | `http://localhost:11434/v1` | no key needed for a local server |
 | LM Studio | `http://localhost:1234/v1` | start the local server first |
-| opencode | the OpenAI-compatible endpoint exposed by your subscription | models and URLs vary by plan |
 
 Providers can also send custom headers:
 
@@ -74,7 +89,27 @@ The active provider is the one named by the top-level `provider` key. Other prov
 
 ## Web research and MCP
 
-The research pass works without tools: it uses the model's knowledge and marks every resource URL as unchecked. For live web access, connect any MCP stdio server, such as a TinyFish or other search server. In Settings, edit **MCP servers (JSON)**:
+The research pass works without tools: it uses the model's knowledge and marks every resource URL as unchecked. For live web access, connect any MCP stdio server, such as a TinyFish or other search server. PrismSearch works through its stdio bridge:
+
+```toml
+[[mcp]]
+name = "prismsearch"
+command = "/home/you/.local/bin/prismsearch-mcp"
+args = []
+enabled = true
+
+[mcp.env]
+PRISMSEARCH_PORT = "8080"
+```
+
+List the tools a configured server exposes, or call one directly:
+
+```sh
+studybug mcp-test
+studybug mcp-test --call web_search --args '{"query":"ratatui layout","limit":3}'
+```
+
+In Settings, edit **MCP servers (JSON)**:
 
 ```json
 [
@@ -169,6 +204,7 @@ Every model reply must be JSON; StudyBug validates four distinct options and one
 ## Design limits
 
 - No streaming yet; long calls show a spinner and status line.
+- Anthropic reasoning/thinking blocks are ignored in responses. Thinking is disabled by default so JSON output is not starved; set `thinking = true` only if you have tested the provider's behaviour.
 - One active provider per session. Additional providers are kept in the config file and can be loaded from the chips in Settings.
 - The terminal interface needs a real interactive terminal; mouse capture and alternate screen are enabled.
 - PDF and DOCX import shell out to `pdftotext` and `unzip`.
@@ -178,7 +214,16 @@ Every model reply must be JSON; StudyBug validates four distinct options and one
 
 ## Testing
 
-The suite covers config and secret permissions, storage and atomic writes, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and a full HTTP round trip through an OpenAI-compatible mock. Live provider output is not asserted in tests.
+The suite covers config and secret permissions, storage and atomic writes, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and HTTP round trips through OpenAI-compatible and Anthropic-compatible mocks.
+
+A separate ignored test exercises a live provider and a real PrismSearch MCP server through measure, research, plan, practice, repair, feedback, follow-up, and learner-model generation:
+
+```sh
+STUDYBUG_LIVE=1 STUDYBUG_API_KEY="$(head -n1 ~/opencode-go-key)" \
+  cargo test --test live_agents -- --ignored --nocapture
+```
+
+It was run against `deepseek-v4.1-flash` through OpenCode Go; the research pass called both `fetch_url` and PrismSearch's `web_search`, and every prompt returned valid structured output.
 
 ## License
 

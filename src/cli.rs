@@ -1,5 +1,6 @@
-use crate::config::{self, Config, Secrets};
+use crate::config::{self, ApiKind, Config, Secrets};
 use crate::llm::LlmClient;
+use crate::mcp::McpToolbox;
 use crate::tui::{StartOptions, expand_tilde};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
@@ -27,6 +28,18 @@ enum Commands {
         subject: Option<String>,
         #[arg(long)]
         goal: Option<String>,
+    },
+    /// List tools from configured MCP servers, optionally calling one.
+    McpTest {
+        /// Only use this MCP server name.
+        #[arg(long)]
+        name: Option<String>,
+        /// Exposed tool name to call, as printed by the listing.
+        #[arg(long)]
+        call: Option<String>,
+        /// JSON object of arguments for --call.
+        #[arg(long, default_value = "{}")]
+        args: String,
     },
     /// Print configuration and provider status.
     Doctor {
@@ -74,6 +87,7 @@ async fn run(cli: Cli) -> Result<()> {
             })
             .await
         }
+        Commands::McpTest { name, call, args } => mcp_test(name, call, args).await,
         Commands::Doctor { live } => doctor(live).await,
         Commands::Config => {
             let paths = config::paths()?;
@@ -84,6 +98,55 @@ async fn run(cli: Cli) -> Result<()> {
             Ok(())
         }
     }
+}
+
+async fn mcp_test(name: Option<String>, call: Option<String>, args: String) -> Result<()> {
+    let paths = config::paths()?;
+    let config = Config::load(&paths)?;
+    let servers: Vec<_> = config
+        .enabled_mcp()
+        .into_iter()
+        .filter(|server| {
+            name.as_ref()
+                .is_none_or(|wanted| server.name.eq_ignore_ascii_case(wanted))
+        })
+        .collect();
+    if servers.is_empty() {
+        bail!("no enabled MCP servers matched");
+    }
+    let mut toolbox = McpToolbox::connect(&servers).await;
+    for warning in &toolbox.warnings {
+        eprintln!("warning: {warning}");
+    }
+    let tools = toolbox.tools();
+    if tools.is_empty() {
+        bail!("the MCP server exposed no tools");
+    }
+    println!("MCP tools:");
+    for tool in &tools {
+        println!("  {}  {}", tool.name, tool.description);
+    }
+    let Some(requested) = call else {
+        return Ok(());
+    };
+    let arguments: serde_json::Value =
+        serde_json::from_str(&args).context("--args must be a JSON object")?;
+    if !arguments.is_object() {
+        bail!("--args must be a JSON object");
+    }
+    let exposed = tools
+        .iter()
+        .find(|tool| tool.name == requested)
+        .or_else(|| {
+            tools
+                .iter()
+                .find(|tool| tool.name.ends_with(&format!("_{requested}")))
+        })
+        .map_or(requested.clone(), |tool| tool.name.clone());
+    println!("calling {exposed} with {arguments}");
+    let result = toolbox.call(&exposed, arguments).await?;
+    println!("{result}");
+    Ok(())
 }
 
 async fn doctor(live: bool) -> Result<()> {
@@ -97,6 +160,14 @@ async fn doctor(live: bool) -> Result<()> {
     println!("provider    {}", config.provider);
     match config.active() {
         Some(provider) => {
+            println!(
+                "api_style   {}",
+                match provider.kind {
+                    ApiKind::Openai => "openai",
+                    ApiKind::Anthropic => "anthropic",
+                }
+            );
+            println!("thinking    {}", provider.thinking);
             println!(
                 "base_url    {}",
                 if provider.base_url.is_empty() {
@@ -124,12 +195,17 @@ async fn doctor(live: bool) -> Result<()> {
                 "STUDYBUG_API_KEY"
             } else if let Some(env) = env_key {
                 env
+            } else if !provider.api_key_file.trim().is_empty() {
+                "key file"
             } else if secrets.has_key(&config.provider) {
                 "secrets.toml"
             } else {
                 "(none)"
             };
             println!("api_key     {key_source}");
+            if !provider.api_key_file.trim().is_empty() {
+                println!("key_file    {}", provider.api_key_file);
+            }
         }
         None => println!("provider    (not configured)"),
     }
@@ -197,5 +273,6 @@ mod tests {
             _ => panic!("wrong command"),
         }
         assert!(Cli::try_parse_from(["studybug", "doctor", "--live"]).is_ok());
+        assert!(Cli::try_parse_from(["studybug", "mcp-test", "--call", "web_search"]).is_ok());
     }
 }

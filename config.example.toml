@@ -1,13 +1,25 @@
 # Copy to ~/.config/studybug/config.toml (or set STUDYBUG_CONFIG_DIR).
-# Keys are never written here. Use api_key_env, STUDYBUG_API_KEY, or the Settings screen.
+# Keys are never written here. Use api_key_env, api_key_file, STUDYBUG_API_KEY,
+# or the Settings screen. api_key_file reads the first non-empty line.
 
 workspace = "/home/you/Documents/StudyBug"
-provider = "default"
+provider = "deepseek"
 
-[providers.default]
+# OpenAI-compatible chat completions. kind defaults to "openai".
+[providers.deepseek]
 base_url = "https://api.deepseek.com/v1"
 model = "deepseek-chat"
 api_key_env = "DEEPSEEK_API_KEY"
+
+# OpenCode Go subscription. This endpoint speaks the Anthropic Messages API.
+# thinking = false disables provider reasoning so the JSON answer gets the
+# output budget. Set it to true only if your provider handles thinking blocks.
+# [providers.opencode]
+# kind = "anthropic"
+# base_url = "https://opencode.ai/inference/go/anthropic"
+# model = "deepseek-v4.1-flash"
+# api_key_file = "/home/you/opencode-go-key"
+# thinking = false
 
 # Local OpenAI-compatible servers work the same way.
 # [providers.ollama]
@@ -19,11 +31,22 @@ api_key_env = "DEEPSEEK_API_KEY"
 # base_url = "http://localhost:1234/v1"
 # model = "your-loaded-model"
 
-# Custom headers when a gateway needs them.
-# [providers.default.headers]
+# Custom headers when a gateway needs them. ${NAME} is expanded from the
+# environment at request time.
+# [providers.deepseek.headers]
 # X-Organization = "studybug"
 
-# Any MCP stdio server can provide web search or other research tools.
+# PrismSearch exposes a stdio MCP bridge. Start the PrismSearch server first.
+# [[mcp]]
+# name = "prismsearch"
+# command = "/home/you/.local/bin/prismsearch-mcp"
+# args = []
+# enabled = true
+#
+# [mcp.env]
+# PRISMSEARCH_PORT = "8080"
+
+# Any other MCP stdio server can provide web search or research tools.
 # [[mcp]]
 # name = "web"
 # command = "npx"
