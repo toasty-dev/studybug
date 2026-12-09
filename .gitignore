@@ -1,0 +1,22 @@
+# Rust build output
+/target/
+
+# Local configuration and secrets (the app writes these outside the repo by default)
+.env
+.env.*
+config.toml
+secrets.toml
+*.local.toml
+
+# Local study data if someone points the workspace here
+workspace/
+StudyBug/
+sessions/
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+
+# Claude Code local settings
+.claude/settings.local.json

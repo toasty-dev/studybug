@@ -1,0 +1,728 @@
+use anyhow::{Result, bail};
+use chrono::{Local, SecondsFormat};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub fn now_iso() -> String {
+    Local::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+pub fn lesson_folder_name() -> String {
+    Local::now().format("%Y-%m-%d-%H%M").to_string()
+}
+
+fn ensure(condition: bool, message: &str) -> Result<()> {
+    if condition {
+        Ok(())
+    } else {
+        bail!(message.to_owned());
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    #[default]
+    Measure,
+    Plan,
+    Teach,
+    Practice,
+    Done,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ConceptStatus {
+    #[default]
+    Unknown,
+    Gap,
+    Shaky,
+    Secure,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    #[default]
+    Pending,
+    Done,
+    Shaky,
+    Blocked,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Subphase {
+    #[default]
+    Predict,
+    Explain,
+    Check,
+    RepairExplain,
+    RepairCheck,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    #[default]
+    Measure,
+    Teach,
+    Practice,
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Importance {
+    #[default]
+    Critical,
+    Supporting,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkSource {
+    #[default]
+    Manual,
+    Planner,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct QuestionSpec {
+    pub prompt: String,
+    pub options: Vec<String>,
+    pub correct_index: usize,
+    #[serde(default)]
+    pub explanation: String,
+    #[serde(default)]
+    pub concept: String,
+    #[serde(default)]
+    pub hints: Vec<String>,
+    #[serde(default = "default_difficulty")]
+    pub difficulty: u8,
+}
+
+fn default_difficulty() -> u8 {
+    1
+}
+
+impl QuestionSpec {
+    pub fn normalize(&mut self, concept: &str) {
+        self.prompt = self.prompt.trim().to_owned();
+        self.explanation = self.explanation.trim().to_owned();
+        for option in &mut self.options {
+            *option = option.trim().to_owned();
+        }
+        if self.concept.trim().is_empty() {
+            concept.clone_into(&mut self.concept);
+        }
+        self.concept = self.concept.trim().to_owned();
+        self.difficulty = self.difficulty.clamp(1, 3);
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure(
+            self.prompt.trim().len() >= 5,
+            "question prompt is too short",
+        )?;
+        ensure(
+            self.options.len() == 4,
+            "a question must have exactly four options",
+        )?;
+        ensure(
+            self.correct_index < 4,
+            "correct_index must point at one of four options",
+        )?;
+        ensure(
+            self.options.iter().all(|option| !option.trim().is_empty()),
+            "question options cannot be empty",
+        )?;
+        let mut seen = std::collections::BTreeSet::new();
+        for option in &self.options {
+            let key = option.trim().to_lowercase();
+            ensure(seen.insert(key), "question options must be distinct")?;
+        }
+        ensure(
+            self.hints.len() <= 3,
+            "a question can have at most three graduated hints",
+        )?;
+        Ok(())
+    }
+
+    pub fn chosen_text(&self, index: usize) -> &str {
+        self.options.get(index).map_or("", String::as_str)
+    }
+
+    pub fn correct_text(&self) -> &str {
+        self.chosen_text(self.correct_index)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Resource {
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub note: String,
+    /// True only when the URL came back from a research tool this session.
+    #[serde(default)]
+    pub verified: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct LinkSuggestion {
+    pub subject: String,
+    pub relation: String,
+    #[serde(default)]
+    pub concept: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct ResearchBrief {
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub key_ideas: Vec<String>,
+    #[serde(default)]
+    pub misconceptions: Vec<String>,
+    #[serde(default)]
+    pub resources: Vec<Resource>,
+    #[serde(default)]
+    pub linked_subjects: Vec<LinkSuggestion>,
+    #[serde(default)]
+    pub notes: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Concept {
+    pub name: String,
+    #[serde(default)]
+    pub why: String,
+    #[serde(default)]
+    pub importance: Importance,
+    #[serde(default)]
+    pub status: ConceptStatus,
+    #[serde(default)]
+    pub evidence: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct MeasurePlan {
+    #[serde(default)]
+    pub concepts: Vec<Concept>,
+    #[serde(default)]
+    pub questions: Vec<QuestionSpec>,
+}
+
+impl MeasurePlan {
+    pub fn normalize(&mut self) {
+        for concept in &mut self.concepts {
+            concept.name = concept.name.trim().to_owned();
+            concept.why = concept.why.trim().to_owned();
+        }
+        let names: Vec<String> = self.concepts.iter().map(|c| c.name.clone()).collect();
+        for question in &mut self.questions {
+            let matching = names
+                .iter()
+                .find(|name| name.eq_ignore_ascii_case(question.concept.trim()))
+                .cloned()
+                .unwrap_or_default();
+            question.normalize(&matching);
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure(!self.concepts.is_empty(), "no prerequisite concepts listed")?;
+        ensure(
+            self.concepts.len() <= 8,
+            "diagnostics are limited to eight prerequisite concepts",
+        )?;
+        ensure(!self.questions.is_empty(), "no diagnostic questions listed")?;
+        ensure(
+            self.questions.len() <= 16,
+            "diagnostics are limited to sixteen questions",
+        )?;
+        let mut names = std::collections::BTreeSet::new();
+        for concept in &self.concepts {
+            ensure(
+                concept.name.trim().len() >= 2,
+                "concept names must be meaningful",
+            )?;
+            ensure(
+                names.insert(concept.name.to_lowercase()),
+                "concept names must be unique",
+            )?;
+        }
+        for question in &self.questions {
+            question.validate()?;
+            let key = question.concept.to_lowercase();
+            ensure(
+                names.contains(&key),
+                &format!("question names unknown concept: {}", question.concept),
+            )?;
+        }
+        for concept in &self.concepts {
+            let count = self
+                .questions
+                .iter()
+                .filter(|question| question.concept.eq_ignore_ascii_case(&concept.name))
+                .count();
+            ensure(
+                count == 1,
+                &format!("exactly one question must cover concept: {}", concept.name),
+            )?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct PlanStep {
+    pub concept: String,
+    #[serde(default)]
+    pub depends_on: Vec<String>,
+    #[serde(default)]
+    pub objective: String,
+    pub prediction: QuestionSpec,
+    pub explanation: String,
+    pub check: QuestionSpec,
+    #[serde(default)]
+    pub misconceptions: Vec<String>,
+    #[serde(default)]
+    pub status: StepStatus,
+    #[serde(default)]
+    pub repairs: u8,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct LessonPlan {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub summary: String,
+    #[serde(default)]
+    pub starting_point: String,
+    #[serde(default)]
+    pub steps: Vec<PlanStep>,
+    #[serde(default)]
+    pub practice_focus: Vec<String>,
+    #[serde(default)]
+    pub next_goals: Vec<String>,
+}
+
+impl LessonPlan {
+    pub fn normalize(&mut self) {
+        self.title = self.title.trim().to_owned();
+        for step in &mut self.steps {
+            step.concept = step.concept.trim().to_owned();
+            step.prediction.normalize(&step.concept);
+            step.check.normalize(&step.concept);
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure(!self.title.trim().is_empty(), "lesson title is empty")?;
+        ensure(
+            !self.steps.is_empty() && self.steps.len() <= 10,
+            "a lesson needs between one and ten teaching steps",
+        )?;
+        for (index, step) in self.steps.iter().enumerate() {
+            ensure(
+                step.concept.trim().len() >= 2,
+                &format!("step {} has no concept", index + 1),
+            )?;
+            ensure(
+                step.explanation.trim().len() >= 40,
+                &format!("step {} explanation is too thin", index + 1),
+            )?;
+            step.prediction.validate()?;
+            step.check.validate()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct RepairResponse {
+    pub diagnosis: String,
+    pub explanation: String,
+    pub check: QuestionSpec,
+}
+
+impl RepairResponse {
+    pub fn validate(&self, step_concept: &str) -> Result<()> {
+        ensure(
+            !self.diagnosis.trim().is_empty(),
+            "repair diagnosis is empty",
+        )?;
+        ensure(
+            self.explanation.trim().len() >= 40,
+            "repair explanation is too thin",
+        )?;
+        self.check.validate()?;
+        ensure(
+            self.check.concept.is_empty() || self.check.concept.eq_ignore_ascii_case(step_concept),
+            "repair check must test the same concept as the step",
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct PracticePool {
+    #[serde(default)]
+    pub problems: Vec<QuestionSpec>,
+}
+
+impl PracticePool {
+    pub fn validate(&self) -> Result<()> {
+        ensure(
+            !self.problems.is_empty() && self.problems.len() <= 8,
+            "practice needs between one and eight problems",
+        )?;
+        for problem in &self.problems {
+            problem.validate()?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct PracticeFeedback {
+    #[serde(default)]
+    pub feedback: String,
+    #[serde(default)]
+    pub hint: String,
+    #[serde(default)]
+    pub next_focus: String,
+}
+
+impl PracticeFeedback {
+    pub fn validate(&self) -> Result<()> {
+        ensure(
+            !self.feedback.trim().is_empty(),
+            "practice feedback is empty",
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct ReasoningReport {
+    #[serde(default)]
+    pub observations: Vec<String>,
+    #[serde(default)]
+    pub strengths: Vec<String>,
+    #[serde(default)]
+    pub watchouts: Vec<String>,
+    #[serde(default)]
+    pub reasoning_style: String,
+    #[serde(default)]
+    pub updated_notes_markdown: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct QuestionRecord {
+    pub id: String,
+    pub stage: Stage,
+    #[serde(default)]
+    pub concept: String,
+    pub prompt: String,
+    pub options: Vec<String>,
+    pub correct_index: usize,
+    pub chosen_index: usize,
+    pub correct: bool,
+    pub confidence: u8,
+    #[serde(default)]
+    pub thinking: String,
+    #[serde(default)]
+    pub explanation: String,
+    #[serde(default)]
+    pub feedback: String,
+    #[serde(default)]
+    pub hints_used: u8,
+    #[serde(default)]
+    pub created: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct MeasureState {
+    #[serde(default)]
+    pub concepts: Vec<Concept>,
+    #[serde(default)]
+    pub queue: Vec<QuestionSpec>,
+    #[serde(default)]
+    pub current: Option<QuestionSpec>,
+    #[serde(default)]
+    pub probe_counts: BTreeMap<String, u8>,
+    #[serde(default)]
+    pub is_probe: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct TeachState {
+    #[serde(default)]
+    pub subphase: Subphase,
+    #[serde(default)]
+    pub current_repair: Option<RepairResponse>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct PracticeState {
+    #[serde(default)]
+    pub problems: Vec<QuestionSpec>,
+    #[serde(default)]
+    pub current: Option<QuestionSpec>,
+    #[serde(default)]
+    pub answered: u32,
+    #[serde(default)]
+    pub total: u32,
+    #[serde(default)]
+    pub hints_shown: u8,
+    #[serde(default)]
+    pub followup_active: bool,
+    #[serde(default)]
+    pub results: Vec<bool>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct LessonState {
+    pub version: u32,
+    pub id: String,
+    pub subject_slug: String,
+    pub subject_title: String,
+    pub title: String,
+    pub goal: String,
+    pub phase: Phase,
+    pub created: String,
+    pub updated: String,
+    pub measure: Option<MeasureState>,
+    pub research: Option<ResearchBrief>,
+    pub plan: Option<LessonPlan>,
+    pub teach: TeachState,
+    pub practice: PracticeState,
+    pub answers: Vec<QuestionRecord>,
+    pub blocked_concepts: Vec<String>,
+    pub imported_file: String,
+    pub notes: Vec<String>,
+    pub next_goals: Vec<String>,
+}
+
+impl LessonState {
+    pub fn next_question_number(&self) -> usize {
+        self.answers.len() + 1
+    }
+
+    pub fn current_step_index(&self) -> Option<usize> {
+        self.plan
+            .as_ref()?
+            .steps
+            .iter()
+            .position(|step| step.status == StepStatus::Pending)
+    }
+
+    pub fn student_state(&self) -> &'static str {
+        if self.phase == Phase::Done {
+            "finished"
+        } else {
+            "in progress"
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct SubjectLink {
+    pub subject: String,
+    pub relation: String,
+    #[serde(default)]
+    pub concept: String,
+    #[serde(default)]
+    pub source: LinkSource,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct Subject {
+    pub slug: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub links: Vec<SubjectLink>,
+    #[serde(default)]
+    pub created: String,
+    #[serde(default)]
+    pub updated: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct LearnerProfile {
+    #[serde(default)]
+    pub updated: String,
+    #[serde(default)]
+    pub total_answers: u32,
+    #[serde(default)]
+    pub correct: u32,
+    #[serde(default)]
+    pub avg_confidence: f32,
+    #[serde(default)]
+    pub calibration_gap: f32,
+    #[serde(default)]
+    pub subjects: BTreeMap<String, u32>,
+    #[serde(default)]
+    pub recent_patterns: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct AnswerStats {
+    pub total: u32,
+    pub correct: u32,
+    pub avg_confidence: f32,
+    pub confidence_when_correct: f32,
+    pub confidence_when_wrong: f32,
+    pub calibration_gap: f32,
+}
+
+impl AnswerStats {
+    pub fn from_records(records: &[QuestionRecord]) -> Self {
+        if records.is_empty() {
+            return Self::default();
+        }
+        let total = records.len() as u32;
+        let correct = records.iter().filter(|record| record.correct).count() as u32;
+        let avg_confidence = records
+            .iter()
+            .map(|record| f32::from(record.confidence))
+            .sum::<f32>()
+            / total as f32;
+        let correct_records: Vec<&QuestionRecord> =
+            records.iter().filter(|record| record.correct).collect();
+        let wrong_records: Vec<&QuestionRecord> =
+            records.iter().filter(|record| !record.correct).collect();
+        let confidence_when_correct = if correct_records.is_empty() {
+            0.0
+        } else {
+            correct_records
+                .iter()
+                .map(|record| f32::from(record.confidence))
+                .sum::<f32>()
+                / correct_records.len() as f32
+        };
+        let confidence_when_wrong = if wrong_records.is_empty() {
+            0.0
+        } else {
+            wrong_records
+                .iter()
+                .map(|record| f32::from(record.confidence))
+                .sum::<f32>()
+                / wrong_records.len() as f32
+        };
+        let accuracy = correct as f32 / total as f32;
+        Self {
+            total,
+            correct,
+            avg_confidence,
+            confidence_when_correct,
+            confidence_when_wrong,
+            calibration_gap: avg_confidence - accuracy * 100.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SubjectProgress {
+    pub lessons: usize,
+    pub completed: usize,
+    pub total_answers: usize,
+    pub correct: usize,
+    pub avg_confidence: f32,
+    pub secure: usize,
+    pub shaky: usize,
+    pub gap: usize,
+    pub mastery: u8,
+}
+
+#[derive(Clone, Debug)]
+pub struct LessonSummary {
+    pub id: String,
+    pub subject_slug: String,
+    pub subject_title: String,
+    pub title: String,
+    pub goal: String,
+    pub phase: Phase,
+    pub updated: String,
+    pub answers: usize,
+    pub correct: usize,
+    pub path: std::path::PathBuf,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn question() -> QuestionSpec {
+        QuestionSpec {
+            prompt: "Which statement is true?".to_owned(),
+            options: vec![
+                "first".to_owned(),
+                "second".to_owned(),
+                "third".to_owned(),
+                "fourth".to_owned(),
+            ],
+            correct_index: 1,
+            explanation: String::new(),
+            concept: "vectors".to_owned(),
+            hints: vec![],
+            difficulty: 1,
+        }
+    }
+
+    #[test]
+    fn question_validation_rejects_duplicates() {
+        let mut spec = question();
+        spec.options[2] = " first ".to_owned();
+        assert!(spec.validate().is_err());
+    }
+
+    #[test]
+    fn stats_track_calibration() {
+        let records = vec![
+            QuestionRecord {
+                id: "1".to_owned(),
+                stage: Stage::Measure,
+                concept: "a".to_owned(),
+                prompt: "p".to_owned(),
+                options: vec![],
+                correct_index: 0,
+                chosen_index: 0,
+                correct: true,
+                confidence: 80,
+                thinking: String::new(),
+                explanation: String::new(),
+                feedback: String::new(),
+                hints_used: 0,
+                created: now_iso(),
+            },
+            QuestionRecord {
+                id: "2".to_owned(),
+                stage: Stage::Teach,
+                concept: "b".to_owned(),
+                prompt: "p".to_owned(),
+                options: vec![],
+                correct_index: 0,
+                chosen_index: 1,
+                correct: false,
+                confidence: 60,
+                thinking: String::new(),
+                explanation: String::new(),
+                feedback: String::new(),
+                hints_used: 0,
+                created: now_iso(),
+            },
+        ];
+        let stats = AnswerStats::from_records(&records);
+        assert_eq!(stats.total, 2);
+        assert!((stats.avg_confidence - 70.0).abs() < f32::EPSILON);
+        assert!((stats.calibration_gap - 20.0).abs() < f32::EPSILON);
+    }
+}

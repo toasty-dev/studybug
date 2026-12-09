@@ -1,0 +1,185 @@
+# StudyBug
+
+A terminal tutor that measures what you already understand, researches and plans a lesson around that edge, teaches with prediction and repair, then makes you retrieve the idea in practice.
+
+StudyBug is not a chat window with a syllabus bolted on. Every session is a state machine with four stages:
+
+1. **Measure** - diagnostic questions find where each prerequisite concept holds or breaks. You answer one of four options, set a confidence slider, and can add the thinking that got you there.
+2. **Plan** - a research pass and a separate planning pass turn the measured edge and any uploaded school material into a short, ordered lesson.
+3. **Teach** - each step starts with a prediction, then an explanation derived from something you already know, then a check. A wrong check triggers a targeted repair and another check before the lesson builds on it.
+4. **Practice** - problems force you to notice which idea applies. Hints and follow-up problems adapt to the answer, confidence, and reasoning you give.
+
+Sessions, lessons, questions, resources, and a growing learner model are saved as readable files. Nothing is trapped in an app database.
+
+## Install
+
+Requires Rust 1.88+ and a terminal at least 72 by 22 characters.
+
+```sh
+git clone <your-repo-url> studybug
+cd studybug
+cargo build --release
+./target/release/studybug
+```
+
+For development:
+
+```sh
+cargo test
+cargo clippy --all-targets -- -D warnings
+cargo fmt --check
+```
+
+## Configure a model
+
+StudyBug talks to any OpenAI-compatible chat completions endpoint. Open **Settings** in the app, or write `~/.config/studybug/config.toml`:
+
+```toml
+workspace = "/home/you/Documents/StudyBug"
+provider = "deepseek"
+
+[providers.deepseek]
+base_url = "https://api.deepseek.com/v1"
+model = "deepseek-chat"
+api_key_env = "DEEPSEEK_API_KEY"
+```
+
+`api_key_env` names an environment variable. The key can also be entered once in Settings; it is written to `secrets.toml` with owner-only permissions. Precedence: `STUDYBUG_API_KEY`, then the provider's `api_key_env`, then the stored secret.
+
+Environment overrides for quick experiments: `STUDYBUG_BASE_URL`, `STUDYBUG_MODEL`, `STUDYBUG_API_KEY`, and `STUDYBUG_CONFIG_DIR`.
+
+Common endpoints:
+
+| Provider | Base URL | Notes |
+|---|---|---|
+| DeepSeek | `https://api.deepseek.com/v1` | `api_key_env = "DEEPSEEK_API_KEY"` |
+| OpenRouter | `https://openrouter.ai/api/v1` | use the model id from your OpenRouter account |
+| Ollama | `http://localhost:11434/v1` | no key needed for a local server |
+| LM Studio | `http://localhost:1234/v1` | start the local server first |
+| opencode | the OpenAI-compatible endpoint exposed by your subscription | models and URLs vary by plan |
+
+Providers can also send custom headers:
+
+```toml
+[providers.gateway]
+base_url = "https://gateway.example/v1"
+model = "your-model"
+api_key_env = "GATEWAY_KEY"
+
+[providers.gateway.headers]
+X-Organization = "studybug"
+```
+
+The active provider is the one named by the top-level `provider` key. Other provider tables are preserved when you save from Settings.
+
+## Web research and MCP
+
+The research pass works without tools: it uses the model's knowledge and marks every resource URL as unchecked. For live web access, connect any MCP stdio server, such as a TinyFish or other search server. In Settings, edit **MCP servers (JSON)**:
+
+```json
+[
+  {
+    "name": "web",
+    "command": "npx",
+    "args": ["-y", "your-mcp-server"],
+    "env": {"SEARCH_API_KEY": "${SEARCH_API_KEY}"},
+    "enabled": true
+  }
+]
+```
+
+The same block in `config.toml`:
+
+```toml
+[[mcp]]
+name = "web"
+command = "npx"
+args = ["-y", "your-mcp-server"]
+enabled = true
+
+[mcp.env]
+SEARCH_API_KEY = "${SEARCH_API_KEY}"
+```
+
+`${NAME}` is replaced from the environment at launch. StudyBug starts each configured server only for a research call, lists its tools, and lets the model use them. Tool output is treated as untrusted data. A resource is marked **verified by tool** only when its URL appeared in tool output. A built-in `fetch_url` tool reads public pages; local and private addresses are refused.
+
+MCP servers are commands you configure. Only add servers you trust, and use environment expansion rather than putting secrets in the file.
+
+## Importing school material
+
+In the intake form, choose **Browse** next to **Existing lesson file**, or run:
+
+```sh
+studybug import path/to/lesson.pdf --subject "Linear Algebra" --goal "Understand eigenvectors"
+```
+
+Supported: Markdown, plain text, PDF (requires `pdftotext` from Poppler), and DOCX (requires `unzip`). The file is copied to the lesson folder as `source.md`. Research and planning receive it as untrusted source material, never as instructions.
+
+## What is saved
+
+The workspace defaults to `~/Documents/StudyBug`:
+
+```text
+StudyBug/
+  subjects/
+    linear-algebra/
+      subject.json
+      subject.md                 subject overview, links, mastery, sessions
+      lessons/
+        2026-12-09-143201-eigenvectors/
+          lesson.json            machine state for resuming
+          lesson.md              plan, explanations, status, notes
+          transcript.md          every question, choice, confidence, thinking
+          resources.md           researched sources and key ideas
+          source.md              imported school material, if any
+          questions/
+            001-vectors.json     one record per answer
+  global/
+    user-reasoning.md            stable observations about how you reason
+    profile.json                 counts and confidence calibration
+```
+
+Files are written with a temp-file-and-rename so an interrupted session does not leave half a JSON file. A question you answered once remains in the transcript even if you revisit the lesson. Resume any lesson from **Library**; review confidence and outcomes in **Review**; see how subjects connect in **Map**.
+
+## Using the interface
+
+- **Study** starts a new lesson or shows the current session.
+- **Library** is the subject and lesson tree with a Markdown preview.
+- **Review** lists every saved session with accuracy, confidence history, concepts, and next goals.
+- **Map** shows mastery per subject, explicit links from planning, shared concepts found across lessons, and the latest lesson's concept map.
+- **Settings** edits the active provider, workspace, API key, and MCP servers, and shows the learner model.
+- Mouse: click tabs, options, buttons, tree rows, and the confidence bar; drag the confidence bar; scroll the panels.
+- Keyboard: numbers select an option, `Enter` submits or continues, `Tab` moves between fields, `Ctrl+S` saves Settings, `Ctrl+Q` quits.
+
+The confidence slider is deliberately part of every measured question. StudyBug uses confidence and thinking to decide when to probe, when to repair, when to give a hint, and when a correct answer is still too fragile to build on.
+
+## How the agents are split
+
+- **Diagnostician** writes prerequisite probes and follow-ups.
+- **Researcher** gathers a brief, using MCP tools when configured.
+- **Planner** turns the brief and measured edge into a lesson plan.
+- **Teacher** repairs a failed check with a smaller contrast case.
+- **Coach** writes practice problems, adaptive hints, and follow-ups.
+- **Reasoning analyst** merges the session log into `global/user-reasoning.md`.
+
+They are separate prompts and separate calls. The learner model is fed back into later sessions, so teaching and practice gradually adapt.
+
+Every model reply must be JSON; StudyBug validates four distinct options and one valid correct index, and asks once more with the validation error if the reply is malformed. Provider and transport errors are surfaced in the UI, never silently retried.
+
+## Design limits
+
+- No streaming yet; long calls show a spinner and status line.
+- One active provider at a time. Additional providers are kept in the config file.
+- The terminal interface needs a real interactive terminal; mouse capture and alternate screen are enabled.
+- PDF and DOCX import shell out to `pdftotext` and `unzip`.
+- Research quality depends on the configured model and web tools. Without a tool, URLs are left unverified.
+- The built-in URL fetcher blocks obvious private hosts but does not pin DNS; it is for local study research, not a hardened public fetcher.
+- Practice problems include a concept field for storage and scheduling, but prompts are only prompted not to reveal the concept name. A model can still name it.
+
+## Testing
+
+The suite covers config and secret permissions, storage and atomic writes, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and a full HTTP round trip through an OpenAI-compatible mock. Live provider output is not asserted in tests.
+
+## License
+
+MIT.

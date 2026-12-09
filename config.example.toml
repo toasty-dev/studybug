@@ -1,0 +1,34 @@
+# Copy to ~/.config/studybug/config.toml (or set STUDYBUG_CONFIG_DIR).
+# Keys are never written here. Use api_key_env, STUDYBUG_API_KEY, or the Settings screen.
+
+workspace = "/home/you/Documents/StudyBug"
+provider = "default"
+
+[providers.default]
+base_url = "https://api.deepseek.com/v1"
+model = "deepseek-chat"
+api_key_env = "DEEPSEEK_API_KEY"
+
+# Local OpenAI-compatible servers work the same way.
+# [providers.ollama]
+# base_url = "http://localhost:11434/v1"
+# model = "llama3.1"
+# api_key_env = ""
+
+# [providers.lmstudio]
+# base_url = "http://localhost:1234/v1"
+# model = "your-loaded-model"
+
+# Custom headers when a gateway needs them.
+# [providers.default.headers]
+# X-Organization = "studybug"
+
+# Any MCP stdio server can provide web search or other research tools.
+# [[mcp]]
+# name = "web"
+# command = "npx"
+# args = ["-y", "your-mcp-server"]
+# enabled = true
+#
+# [mcp.env]
+# SEARCH_API_KEY = "${SEARCH_API_KEY}"

@@ -1,0 +1,2019 @@
+use super::app::{Action, App, Focus, Hitbox, SettingsField, Tab, TreeRow};
+use super::widgets::{ButtonKind, draw_button, draw_field_label, wrap_styled, wrap_words};
+use crate::graph;
+use crate::markdown;
+use crate::store::short_time;
+use crate::theme;
+use ratatui::Frame;
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
+use ratatui::style::{Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{
+    Block, BorderType, Borders, Clear, Gauge, Paragraph, Scrollbar, ScrollbarOrientation,
+    ScrollbarState, Sparkline,
+};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+impl App {
+    pub fn render(&mut self, frame: &mut Frame) {
+        self.hitboxes.clear();
+        self.modal_hitboxes.clear();
+        self.slider_rect = None;
+        self.slider_bar_rect = None;
+        self.library_list_rect = None;
+        self.review_list_rect = None;
+        self.map_list_rect = None;
+        self.cursor = None;
+        let area = frame.area();
+        frame.render_widget(
+            Block::new().style(Style::default().bg(theme::BACKDROP)),
+            area,
+        );
+        if area.width < 72 || area.height < 22 {
+            frame.render_widget(
+                Paragraph::new(vec![
+                    Line::from(Span::styled(
+                        "StudyBug",
+                        Style::default()
+                            .fg(theme::ACCENT)
+                            .add_modifier(Modifier::BOLD),
+                    )),
+                    Line::from(Span::styled(
+                        "This view needs at least 72 by 22 characters.",
+                        Style::default().fg(theme::MUTED),
+                    )),
+                ])
+                .alignment(Alignment::Center),
+                centered(area, area.width.min(60), 2),
+            );
+            return;
+        }
+        let chunks = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(1),
+        ])
+        .split(area);
+        self.render_header(frame, chunks[0]);
+        self.render_tabs(frame, chunks[1]);
+        match self.tab {
+            Tab::Study => self.render_study(frame, chunks[2]),
+            Tab::Library => self.render_library(frame, chunks[2]),
+            Tab::Review => self.render_review(frame, chunks[2]),
+            Tab::Map => self.render_map(frame, chunks[2]),
+            Tab::Settings => self.render_settings(frame, chunks[2]),
+        }
+        self.render_footer(frame, chunks[3]);
+        if self.busy {
+            self.render_busy(frame, chunks[2]);
+        }
+        if self.picker.is_some() {
+            self.render_picker(frame, area);
+        }
+        if self.confirm_finish {
+            self.render_confirm(frame, area);
+        }
+        if let Some(error) = self.session_error.clone() {
+            self.render_error(frame, area, &error);
+        }
+        if let Some(cursor) = self.cursor {
+            frame.set_cursor_position(cursor);
+        }
+    }
+
+    fn render_header(&mut self, frame: &mut Frame, area: Rect) {
+        frame.render_widget(Block::new().style(Style::default().bg(theme::PANEL)), area);
+        let left = Rect {
+            x: area.x + 1,
+            y: area.y,
+            width: area.width.saturating_sub(2) / 2,
+            height: 1,
+        };
+        let right = Rect {
+            x: area.x + area.width / 2,
+            y: area.y,
+            width: (area.width / 2).saturating_sub(1),
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    "studybug",
+                    Style::default()
+                        .fg(theme::ACCENT)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("  learn by doing", Style::default().fg(theme::FAINT)),
+            ]))
+            .style(Style::default().bg(theme::PANEL)),
+            left,
+        );
+        let provider_style = if self.tutor.is_some() {
+            Style::default().fg(theme::MUTED)
+        } else {
+            Style::default().fg(theme::ERROR)
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(self.provider_label(), provider_style))
+                .alignment(Alignment::Right)
+                .style(Style::default().bg(theme::PANEL)),
+            right,
+        );
+    }
+
+    fn render_tabs(&mut self, frame: &mut Frame, area: Rect) {
+        frame.render_widget(
+            Block::new().style(Style::default().bg(theme::BACKDROP)),
+            area,
+        );
+        let mut x = area.x + 1;
+        for tab in Tab::ALL {
+            let label = format!(" {} ", tab.title());
+            let width = u16::try_from(label.chars().count()).unwrap_or(1);
+            if x + width > area.right() {
+                break;
+            }
+            let rect = Rect {
+                x,
+                y: area.y,
+                width,
+                height: 1,
+            };
+            let style = if self.tab == tab {
+                Style::default()
+                    .fg(theme::BACKDROP)
+                    .bg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::MUTED).bg(theme::PANEL)
+            };
+            frame.render_widget(
+                Paragraph::new(Span::styled(label, style)).style(style),
+                rect,
+            );
+            self.hitboxes.push(Hitbox {
+                rect,
+                action: Action::Tab(tab),
+            });
+            x += width + 1;
+        }
+    }
+
+    fn render_footer(&mut self, frame: &mut Frame, area: Rect) {
+        frame.render_widget(Block::new().style(Style::default().bg(theme::PANEL)), area);
+        let message = self.toast.as_ref().map_or_else(
+            || {
+                if self.busy && !self.busy_status.is_empty() {
+                    self.busy_status.clone()
+                } else {
+                    self.store.root().display().to_string()
+                }
+            },
+            |(message, _)| message.clone(),
+        );
+        let right = "ctrl+q quit";
+        let width = area.width.saturating_sub(2) as usize;
+        let text = fit_width(&message, width.saturating_sub(right.len() + 2));
+        let pad = width.saturating_sub(text.width() + right.len() + 1);
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(format!(" {text}"), Style::default().fg(theme::MUTED)),
+                Span::raw(" ".repeat(pad)),
+                Span::styled(right, Style::default().fg(theme::FAINT)),
+            ]))
+            .style(Style::default().bg(theme::PANEL)),
+            area,
+        );
+    }
+
+    fn render_study(&mut self, frame: &mut Frame, area: Rect) {
+        if self.view.is_some() {
+            self.render_session(frame, area);
+        } else {
+            self.render_intake(frame, area);
+        }
+    }
+
+    fn render_intake(&mut self, frame: &mut Frame, area: Rect) {
+        let width = area.width.saturating_sub(4).min(92);
+        let x = area.x + (area.width.saturating_sub(width)) / 2;
+        let mut y = area.y + 1;
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    "Start a lesson",
+                    Style::default()
+                        .fg(theme::ACCENT)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(
+                    "   measure first, then build",
+                    Style::default().fg(theme::FAINT),
+                ),
+            ])),
+            Rect {
+                x,
+                y,
+                width,
+                height: 1,
+            },
+        );
+        y += 2;
+        if y + 14 > area.bottom() {
+            return;
+        }
+        draw_field_label(
+            frame,
+            Rect {
+                x,
+                y,
+                width,
+                height: 1,
+            },
+            "Subject",
+            self.focus == Focus::Subject,
+        );
+        y += 1;
+        self.render_named_input(
+            frame,
+            Focus::Subject,
+            Rect {
+                x,
+                y,
+                width,
+                height: 3,
+            },
+        );
+        if !self.subject_hint.is_empty() {
+            let style = if self.subject_hint.starts_with("Continuing") {
+                Style::default().fg(theme::TEAL)
+            } else {
+                Style::default().fg(theme::MUTED)
+            };
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    fit_width(&self.subject_hint, width as usize),
+                    style,
+                )),
+                Rect {
+                    x,
+                    y: y + 3,
+                    width,
+                    height: 1,
+                },
+            );
+        }
+        y += 5;
+        draw_field_label(
+            frame,
+            Rect {
+                x,
+                y,
+                width,
+                height: 1,
+            },
+            "Goal",
+            self.focus == Focus::Goal,
+        );
+        y += 1;
+        self.render_named_input(
+            frame,
+            Focus::Goal,
+            Rect {
+                x,
+                y,
+                width,
+                height: 5,
+            },
+        );
+        y += 6;
+        draw_field_label(
+            frame,
+            Rect {
+                x,
+                y,
+                width,
+                height: 1,
+            },
+            "Existing lesson file",
+            self.focus == Focus::ImportPath,
+        );
+        y += 1;
+        let browse_width = 17;
+        let input_width = width.saturating_sub(browse_width + 1);
+        self.render_named_input(
+            frame,
+            Focus::ImportPath,
+            Rect {
+                x,
+                y,
+                width: input_width,
+                height: 3,
+            },
+        );
+        self.button(
+            frame,
+            Rect {
+                x: x + input_width + 1,
+                y,
+                width: browse_width,
+                height: 3,
+            },
+            "Browse",
+            ButtonKind::Secondary,
+            true,
+            Action::BrowseImport,
+        );
+        y += 5;
+        let start_enabled = self.tutor.is_some();
+        self.button(
+            frame,
+            Rect {
+                x,
+                y,
+                width: 26,
+                height: 3,
+            },
+            "Start lesson",
+            ButtonKind::Primary,
+            start_enabled,
+            Action::StartLesson,
+        );
+        let status_rect = Rect {
+            x: x + 28,
+            y: y + 1,
+            width: width.saturating_sub(28),
+            height: 1,
+        };
+        if let Some(provider) = self
+            .config
+            .active()
+            .filter(|provider| provider.is_configured())
+        {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    fit_width(
+                        &format!("Model: {} · {}", self.config.provider, provider.model),
+                        status_rect.width as usize,
+                    ),
+                    Style::default().fg(theme::MUTED),
+                )),
+                status_rect,
+            );
+        } else {
+            self.button(
+                frame,
+                Rect {
+                    x: x + 28,
+                    y,
+                    width: 18,
+                    height: 3,
+                },
+                "Settings",
+                ButtonKind::Secondary,
+                true,
+                Action::OpenSettings,
+            );
+            if width > 52 {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        "No model provider configured.",
+                        Style::default().fg(theme::ERROR),
+                    )),
+                    Rect {
+                        x: x + 48,
+                        y: y + 1,
+                        width: width.saturating_sub(48),
+                        height: 1,
+                    },
+                );
+            }
+        }
+        y += 5;
+        if y + 2 < area.bottom() && !self.reviews.is_empty() {
+            let rows = self.reviews.iter().take(3).collect::<Vec<_>>();
+            let height = rows.len() as u16 + 2;
+            if y + height <= area.bottom() {
+                let block = Block::new()
+                    .borders(Borders::ALL)
+                    .border_type(BorderType::Rounded)
+                    .border_style(Style::default().fg(theme::BORDER))
+                    .title(Span::styled(
+                        " Recent sessions ",
+                        Style::default().fg(theme::MUTED),
+                    ))
+                    .style(Style::default().bg(theme::PANEL));
+                let inner = block.inner(Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+                frame.render_widget(
+                    block,
+                    Rect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                );
+                for (index, summary) in rows.iter().enumerate() {
+                    let row = Rect {
+                        x: inner.x,
+                        y: inner.y + index as u16,
+                        width: inner.width,
+                        height: 1,
+                    };
+                    let text = format!(
+                        "{} · {} · {}",
+                        short_time(&summary.updated).split(' ').next().unwrap_or(""),
+                        summary.subject_title,
+                        summary.title
+                    );
+                    frame.render_widget(
+                        Paragraph::new(Span::styled(
+                            fit_width(&text, row.width as usize),
+                            Style::default().fg(theme::TEXT).bg(theme::PANEL),
+                        )),
+                        row,
+                    );
+                    self.hitboxes.push(Hitbox {
+                        rect: row,
+                        action: Action::OpenLesson(summary.path.clone()),
+                    });
+                }
+            }
+        }
+    }
+
+    fn render_session(&mut self, frame: &mut Frame, area: Rect) {
+        let Some(view) = self.view.clone() else {
+            return;
+        };
+        let area = Rect {
+            x: area.x + 1,
+            y: area.y,
+            width: area.width.saturating_sub(2),
+            height: area.height,
+        };
+        if area.height < 8 || area.width < 30 {
+            return;
+        }
+        let has_question = view.question.is_some();
+        let hint_height = if self.hint_text.is_some() { 2 } else { 0 };
+        let prompt_lines = view.question.as_ref().map_or(0, |question| {
+            limited_wrap(&question.prompt, area.width.saturating_sub(4) as usize, 4).len()
+        });
+        let option_lines: Vec<usize> = view.question.as_ref().map_or_default(|question| {
+            question
+                .options
+                .iter()
+                .enumerate()
+                .map(|(index, option)| {
+                    limited_wrap(
+                        &format!("{}. {}", index + 1, option),
+                        area.width.saturating_sub(2) as usize,
+                        3,
+                    )
+                    .len()
+                })
+                .collect()
+        });
+        let question_height = if has_question {
+            let options_total: usize = option_lines.iter().map(|height| height + 1).sum();
+            u16::try_from(prompt_lines + 2 + options_total).unwrap_or(20)
+        } else {
+            0
+        };
+        let max_question = area.height.saturating_sub(12);
+        let question_height = question_height.min(max_question);
+        let mut constraints = vec![
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(3),
+        ];
+        if has_question {
+            constraints.push(Constraint::Length(question_height));
+        }
+        if hint_height > 0 {
+            constraints.push(Constraint::Length(hint_height));
+        }
+        if has_question {
+            constraints.push(Constraint::Length(1));
+            constraints.push(Constraint::Length(3));
+        }
+        constraints.push(Constraint::Length(3));
+        let chunks = Layout::vertical(constraints).split(area);
+        let mut index = 0;
+        Self::render_session_title(frame, chunks[index], &view);
+        index += 1;
+        let pct = (view.progress * 100.0).round() as u16;
+        frame.render_widget(
+            Gauge::default()
+                .ratio(f64::from(pct) / 100.0)
+                .label(Span::styled(
+                    format!("{pct}%"),
+                    Style::default().fg(theme::TEXT),
+                ))
+                .gauge_style(
+                    Style::default()
+                        .bg(theme::PANEL_RAISED)
+                        .fg(theme::ACCENT_SOFT),
+                )
+                .style(Style::default().bg(theme::BACKDROP)),
+            chunks[index],
+        );
+        index += 1;
+        self.render_session_body(frame, chunks[index], &view);
+        index += 1;
+        if has_question {
+            self.render_question(frame, chunks[index], &view);
+            index += 1;
+        }
+        if hint_height > 0 {
+            self.render_hint(frame, chunks[index]);
+            index += 1;
+        }
+        if has_question {
+            self.render_slider(frame, chunks[index]);
+            index += 1;
+            let thinking_rect = chunks[index];
+            let focused = self.focus == Focus::Thinking;
+            let cursor = self.thinking.render(frame, thinking_rect, focused);
+            if let Some(cursor) = cursor {
+                self.cursor = Some(cursor);
+            }
+            self.hitboxes.push(Hitbox {
+                rect: thinking_rect,
+                action: Action::Focus(Focus::Thinking),
+            });
+            index += 1;
+        }
+        self.render_session_buttons(frame, chunks[index], &view);
+    }
+
+    fn render_session_title(frame: &mut Frame, area: Rect, view: &crate::session::SessionView) {
+        let right = view.label.clone();
+        let left = format!("{} · {}", view.subject, view.title);
+        let width = area.width as usize;
+        let left_width = width.saturating_sub(right.width() + 2);
+        let left = fit_width(&left, left_width);
+        let pad = width.saturating_sub(left.width() + right.width());
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(left, Style::default().fg(theme::TEXT)),
+                Span::raw(" ".repeat(pad)),
+                Span::styled(right, Style::default().fg(theme::ACCENT)),
+            ])),
+            area,
+        );
+    }
+
+    fn render_session_body(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        view: &crate::session::SessionView,
+    ) {
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::BORDER))
+            .style(Style::default().bg(theme::PANEL));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        render_markdown_scrolled(
+            frame,
+            inner,
+            &view.body,
+            &mut self.body_scroll,
+            theme::PANEL,
+        );
+    }
+
+    fn render_question(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        view: &crate::session::SessionView,
+    ) {
+        let Some(question) = view.question.as_ref() else {
+            return;
+        };
+        if area.height == 0 {
+            return;
+        }
+        let width = area.width as usize;
+        let prompt_lines = limited_wrap(&question.prompt, width.saturating_sub(4), 4);
+        let prompt_height = u16::try_from(prompt_lines.len() + 2).unwrap_or(4);
+        let prompt_rect = Rect {
+            x: area.x,
+            y: area.y,
+            width: area.width,
+            height: prompt_height.min(area.height),
+        };
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::ACCENT_SOFT))
+            .title(Span::styled(
+                " Question ",
+                Style::default().fg(theme::ACCENT_SOFT),
+            ))
+            .style(Style::default().bg(theme::PANEL));
+        let inner = block.inner(prompt_rect);
+        frame.render_widget(block, prompt_rect);
+        frame.render_widget(
+            Paragraph::new(
+                prompt_lines
+                    .into_iter()
+                    .map(|line| Line::from(Span::styled(line, Style::default().fg(theme::TEXT))))
+                    .collect::<Vec<_>>(),
+            )
+            .style(Style::default().bg(theme::PANEL)),
+            inner,
+        );
+        let mut y = area.y.saturating_add(prompt_height).saturating_add(1);
+        for (index, option) in question.options.iter().enumerate() {
+            if y >= area.bottom() {
+                break;
+            }
+            let lines = limited_wrap(
+                &format!("{}. {}", index + 1, option),
+                width.saturating_sub(2),
+                3,
+            );
+            let height = u16::try_from(lines.len()).unwrap_or(1);
+            let rect = Rect {
+                x: area.x,
+                y,
+                width: area.width,
+                height,
+            };
+            let selected = self.selected_option == Some(index);
+            let (background, foreground) = if selected {
+                (theme::SELECTED, theme::TEXT)
+            } else {
+                (theme::PANEL, theme::MUTED)
+            };
+            frame.render_widget(
+                Paragraph::new(
+                    lines
+                        .into_iter()
+                        .map(|line| Line::from(Span::styled(line, Style::default().fg(foreground))))
+                        .collect::<Vec<_>>(),
+                )
+                .style(Style::default().bg(background)),
+                rect,
+            );
+            self.hitboxes.push(Hitbox {
+                rect,
+                action: Action::Option(index),
+            });
+            y = y.saturating_add(height).saturating_add(1);
+        }
+    }
+
+    fn render_hint(&mut self, frame: &mut Frame, area: Rect) {
+        let Some(hint) = &self.hint_text else {
+            return;
+        };
+        let width = area.width.saturating_sub(2) as usize;
+        let mut lines = limited_wrap(hint, width, 2);
+        if lines.is_empty() {
+            lines.push(String::new());
+        }
+        let mut spans = vec![Span::styled(
+            if self.hint_remaining == 0 {
+                "Hint  ".to_owned()
+            } else {
+                format!("Hint · {} more  ", self.hint_remaining)
+            },
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        )];
+        spans.push(Span::styled(
+            lines.join(" "),
+            Style::default().fg(theme::TEXT),
+        ));
+        frame.render_widget(
+            Paragraph::new(Line::from(spans))
+                .style(Style::default().bg(theme::PANEL_RAISED))
+                .alignment(Alignment::Left),
+            area,
+        );
+    }
+
+    fn render_slider(&mut self, frame: &mut Frame, area: Rect) {
+        if area.width < 20 {
+            return;
+        }
+        let label_width = 11_u16;
+        let percent_width = 5_u16;
+        let bar_width = area.width.saturating_sub(label_width + percent_width + 3);
+        let color = if self.confidence < 35 {
+            theme::ERROR
+        } else if self.confidence < 70 {
+            theme::WARNING
+        } else {
+            theme::SUCCESS
+        };
+        let knob = if bar_width == 0 {
+            0
+        } else {
+            (u32::from(self.confidence) * u32::from(bar_width.saturating_sub(1)) / 100) as u16
+        };
+        let filled = "█".repeat(knob as usize);
+        let empty = "░".repeat(bar_width.saturating_sub(knob + 1) as usize);
+        let bar_x = area.x + label_width + 1;
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled("Confidence  ", Style::default().fg(theme::MUTED)),
+                Span::styled(filled, Style::default().fg(color)),
+                Span::styled("●", Style::default().fg(color)),
+                Span::styled(empty, Style::default().fg(theme::FAINT)),
+                Span::styled(
+                    format!("  {:>3}%", self.confidence),
+                    Style::default().fg(theme::TEXT),
+                ),
+            ])),
+            area,
+        );
+        self.slider_rect = Some(area);
+        self.slider_bar_rect = Some(Rect {
+            x: bar_x,
+            y: area.y,
+            width: bar_width,
+            height: 1,
+        });
+    }
+
+    fn render_session_buttons(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        view: &crate::session::SessionView,
+    ) {
+        let gap = 1_u16;
+        let three_width = area.width.saturating_sub(gap * 2) / 3;
+        let three = |index: u16| Rect {
+            x: area.x + index * (three_width + gap),
+            y: area.y,
+            width: three_width,
+            height: 3,
+        };
+        let two_width = area.width.saturating_sub(gap) / 2;
+        let two = |index: u16| Rect {
+            x: area.x + index * (two_width + gap),
+            y: area.y,
+            width: two_width,
+            height: 3,
+        };
+        if view.done {
+            self.button(
+                frame,
+                three(0),
+                "New lesson",
+                ButtonKind::Primary,
+                true,
+                Action::NewLesson,
+            );
+            self.button(
+                frame,
+                three(1),
+                "Practice again",
+                ButtonKind::Secondary,
+                view.has_plan,
+                Action::MorePractice,
+            );
+            self.button(
+                frame,
+                three(2),
+                "Library",
+                ButtonKind::Secondary,
+                true,
+                Action::Tab(Tab::Library),
+            );
+            return;
+        }
+        if view.question.is_some() {
+            if view.phase == crate::model::Phase::Practice {
+                self.button(
+                    frame,
+                    three(0),
+                    "Submit",
+                    ButtonKind::Primary,
+                    self.selected_option.is_some() && !self.busy,
+                    Action::Submit,
+                );
+                self.button(
+                    frame,
+                    three(1),
+                    "Hint",
+                    ButtonKind::Secondary,
+                    view.hint_available && !self.busy,
+                    Action::Hint,
+                );
+                self.button(
+                    frame,
+                    three(2),
+                    "Finish",
+                    ButtonKind::Muted,
+                    !self.busy,
+                    Action::Finish,
+                );
+            } else {
+                self.button(
+                    frame,
+                    two(0),
+                    "Submit",
+                    ButtonKind::Primary,
+                    self.selected_option.is_some() && !self.busy,
+                    Action::Submit,
+                );
+                self.button(
+                    frame,
+                    two(1),
+                    "Finish",
+                    ButtonKind::Muted,
+                    !self.busy,
+                    Action::Finish,
+                );
+            }
+        } else {
+            self.button(
+                frame,
+                two(0),
+                "Continue",
+                ButtonKind::Primary,
+                !self.busy,
+                Action::Continue,
+            );
+            self.button(
+                frame,
+                two(1),
+                "Finish",
+                ButtonKind::Muted,
+                !self.busy,
+                Action::Finish,
+            );
+        }
+    }
+
+    fn render_library(&mut self, frame: &mut Frame, area: Rect) {
+        let chunks = Layout::horizontal([Constraint::Percentage(36), Constraint::Percentage(64)])
+            .split(area);
+        let left = Rect {
+            x: chunks[0].x,
+            y: chunks[0].y,
+            width: chunks[0].width.saturating_sub(1),
+            height: chunks[0].height,
+        };
+        let right = chunks[1];
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::BORDER))
+            .title(Span::styled(" Library ", Style::default().fg(theme::MUTED)))
+            .style(Style::default().bg(theme::PANEL));
+        let inner = block.inner(left);
+        frame.render_widget(block, left);
+        self.library_list_rect = Some(inner);
+        let height = inner.height as usize;
+        if height > 0 && !self.tree_rows.is_empty() {
+            if self.library_selected < self.library_list_scroll {
+                self.library_list_scroll = self.library_selected;
+            } else if self.library_selected >= self.library_list_scroll + height {
+                self.library_list_scroll = self.library_selected + 1 - height;
+            }
+        }
+        for (index, row) in self
+            .tree_rows
+            .iter()
+            .enumerate()
+            .skip(self.library_list_scroll)
+            .take(height)
+        {
+            let y = inner.y + (index - self.library_list_scroll) as u16;
+            let rect = Rect {
+                x: inner.x,
+                y,
+                width: inner.width,
+                height: 1,
+            };
+            let selected = index == self.library_selected;
+            let background = if selected {
+                theme::SELECTED
+            } else {
+                theme::PANEL
+            };
+            let line = match row {
+                TreeRow::Subject {
+                    title,
+                    expanded,
+                    mastery,
+                    ..
+                } => {
+                    let arrow = if *expanded { "▾" } else { "▸" };
+                    let right = format!("{mastery:>3}%");
+                    row_line(
+                        &format!("{arrow} {title}"),
+                        &right,
+                        inner.width as usize,
+                        if selected { theme::TEXT } else { theme::ACCENT },
+                        if selected { theme::TEXT } else { theme::MUTED },
+                    )
+                }
+                TreeRow::Lesson { summary } => {
+                    let right = if summary.answers == 0 {
+                        String::new()
+                    } else {
+                        format!("{}/{}", summary.correct, summary.answers)
+                    };
+                    row_line(
+                        &format!("  · {}", summary.title),
+                        &right,
+                        inner.width as usize,
+                        if selected { theme::TEXT } else { theme::MUTED },
+                        theme::FAINT,
+                    )
+                }
+            };
+            frame.render_widget(
+                Paragraph::new(line).style(Style::default().bg(background)),
+                rect,
+            );
+            self.hitboxes.push(Hitbox {
+                rect,
+                action: Action::TreeRow(index),
+            });
+        }
+        if self.tree_rows.is_empty() {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "No subjects yet.",
+                    Style::default().fg(theme::MUTED),
+                )),
+                inner,
+            );
+        }
+        let right_block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::BORDER))
+            .title(Span::styled(
+                format!(
+                    " {} ",
+                    fit_width(
+                        &self.library_preview_title,
+                        (right.width as usize).saturating_sub(4)
+                    )
+                ),
+                Style::default().fg(theme::MUTED),
+            ))
+            .style(Style::default().bg(theme::PANEL));
+        let inner_right = right_block.inner(right);
+        frame.render_widget(right_block, right);
+        let buttons_height = 3_u16;
+        if inner_right.height > buttons_height + 1 {
+            let body = Rect {
+                x: inner_right.x,
+                y: inner_right.y,
+                width: inner_right.width,
+                height: inner_right.height - buttons_height - 1,
+            };
+            render_markdown_scrolled(
+                frame,
+                body,
+                &self.library_preview,
+                &mut self.library_scroll,
+                theme::PANEL,
+            );
+            let buttons = Rect {
+                x: inner_right.x,
+                y: inner_right.bottom() - buttons_height,
+                width: inner_right.width,
+                height: buttons_height,
+            };
+            let selected_lesson = self.selected_lesson_summary().is_some();
+            let half = buttons.width.saturating_sub(1) / 2;
+            if selected_lesson {
+                self.button(
+                    frame,
+                    Rect {
+                        x: buttons.x,
+                        y: buttons.y,
+                        width: half,
+                        height: 3,
+                    },
+                    "Resume lesson",
+                    ButtonKind::Primary,
+                    true,
+                    Action::ResumeLibrary,
+                );
+            } else {
+                self.button(
+                    frame,
+                    Rect {
+                        x: buttons.x,
+                        y: buttons.y,
+                        width: half,
+                        height: 3,
+                    },
+                    "Study subject",
+                    ButtonKind::Primary,
+                    self.selected_subject_title().is_some(),
+                    Action::StudyLibrary,
+                );
+            }
+            self.button(
+                frame,
+                Rect {
+                    x: buttons.x + half + 1,
+                    y: buttons.y,
+                    width: buttons.width.saturating_sub(half + 1),
+                    height: 3,
+                },
+                "Refresh",
+                ButtonKind::Secondary,
+                true,
+                Action::RefreshLibrary,
+            );
+        }
+    }
+
+    fn render_review(&mut self, frame: &mut Frame, area: Rect) {
+        let chunks = Layout::horizontal([Constraint::Percentage(34), Constraint::Percentage(66)])
+            .split(area);
+        let left = Rect {
+            x: chunks[0].x,
+            y: chunks[0].y,
+            width: chunks[0].width.saturating_sub(1),
+            height: chunks[0].height,
+        };
+        let right = chunks[1];
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::BORDER))
+            .title(Span::styled(
+                " Sessions ",
+                Style::default().fg(theme::MUTED),
+            ))
+            .style(Style::default().bg(theme::PANEL));
+        let inner = block.inner(left);
+        frame.render_widget(block, left);
+        self.review_list_rect = Some(inner);
+        let height = inner.height as usize;
+        if height > 0 && !self.reviews.is_empty() {
+            if self.review_selected < self.review_list_scroll {
+                self.review_list_scroll = self.review_selected;
+            } else if self.review_selected >= self.review_list_scroll + height {
+                self.review_list_scroll = self.review_selected + 1 - height;
+            }
+        }
+        for (index, summary) in self
+            .reviews
+            .iter()
+            .enumerate()
+            .skip(self.review_list_scroll)
+            .take(height)
+        {
+            let y = inner.y + (index - self.review_list_scroll) as u16;
+            let rect = Rect {
+                x: inner.x,
+                y,
+                width: inner.width,
+                height: 1,
+            };
+            let selected = index == self.review_selected;
+            let background = if selected {
+                theme::SELECTED
+            } else {
+                theme::PANEL
+            };
+            let date = short_time(&summary.updated);
+            let date = date.split(' ').next().unwrap_or("");
+            let score = if summary.answers == 0 {
+                String::new()
+            } else {
+                format!("{}/{}", summary.correct, summary.answers)
+            };
+            let line = row_line(
+                &format!("{date} · {}", summary.title),
+                &score,
+                inner.width as usize,
+                if selected { theme::TEXT } else { theme::MUTED },
+                theme::FAINT,
+            );
+            frame.render_widget(
+                Paragraph::new(line).style(Style::default().bg(background)),
+                rect,
+            );
+            self.hitboxes.push(Hitbox {
+                rect,
+                action: Action::ReviewRow(index),
+            });
+        }
+        if self.reviews.is_empty() {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "No sessions yet.",
+                    Style::default().fg(theme::MUTED),
+                )),
+                inner,
+            );
+        }
+        let right_block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::BORDER))
+            .title(Span::styled(
+                " Session review ",
+                Style::default().fg(theme::MUTED),
+            ))
+            .style(Style::default().bg(theme::PANEL));
+        let inner_right = right_block.inner(right);
+        frame.render_widget(right_block, right);
+        let buttons_height = 3_u16;
+        if inner_right.height > buttons_height + 6 {
+            let spark_label = Rect {
+                x: inner_right.x,
+                y: inner_right.y,
+                width: inner_right.width,
+                height: 1,
+            };
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "Confidence across answers",
+                    Style::default().fg(theme::FAINT),
+                )),
+                spark_label,
+            );
+            let spark_area = Rect {
+                x: inner_right.x,
+                y: inner_right.y + 1,
+                width: inner_right.width,
+                height: 3,
+            };
+            if !self.review_confidences.is_empty() {
+                let data = self.review_confidences.clone();
+                frame.render_widget(
+                    Sparkline::default()
+                        .data(data)
+                        .max(100)
+                        .style(Style::default().fg(theme::TEAL)),
+                    spark_area,
+                );
+            }
+            let body = Rect {
+                x: inner_right.x,
+                y: inner_right.y + 5,
+                width: inner_right.width,
+                height: inner_right.height.saturating_sub(buttons_height + 6),
+            };
+            render_markdown_scrolled(
+                frame,
+                body,
+                &self.review_detail,
+                &mut self.review_scroll,
+                theme::PANEL,
+            );
+            let buttons = Rect {
+                x: inner_right.x,
+                y: inner_right.bottom() - buttons_height,
+                width: inner_right.width,
+                height: buttons_height,
+            };
+            let half = buttons.width.saturating_sub(1) / 2;
+            self.button(
+                frame,
+                Rect {
+                    x: buttons.x,
+                    y: buttons.y,
+                    width: half,
+                    height: 3,
+                },
+                "Resume",
+                ButtonKind::Primary,
+                !self.reviews.is_empty(),
+                Action::ResumeReview,
+            );
+            self.button(
+                frame,
+                Rect {
+                    x: buttons.x + half + 1,
+                    y: buttons.y,
+                    width: buttons.width.saturating_sub(half + 1),
+                    height: 3,
+                },
+                "Refresh",
+                ButtonKind::Secondary,
+                true,
+                Action::RefreshReview,
+            );
+        }
+    }
+
+    fn render_map(&mut self, frame: &mut Frame, area: Rect) {
+        let chunks = Layout::horizontal([Constraint::Percentage(30), Constraint::Percentage(70)])
+            .split(area);
+        let left = Rect {
+            x: chunks[0].x,
+            y: chunks[0].y,
+            width: chunks[0].width.saturating_sub(1),
+            height: chunks[0].height,
+        };
+        let right = chunks[1];
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::BORDER))
+            .title(Span::styled(
+                " Subjects ",
+                Style::default().fg(theme::MUTED),
+            ))
+            .style(Style::default().bg(theme::PANEL));
+        let inner = block.inner(left);
+        frame.render_widget(block, left);
+        self.map_list_rect = Some(inner);
+        for (index, node) in self.graph.nodes.iter().enumerate() {
+            let y = inner.y + index as u16;
+            if y >= inner.bottom() {
+                break;
+            }
+            let rect = Rect {
+                x: inner.x,
+                y,
+                width: inner.width,
+                height: 1,
+            };
+            let selected = index == self.map_selected;
+            let background = if selected {
+                theme::SELECTED
+            } else {
+                theme::PANEL
+            };
+            let bar = graph::mastery_bar(node.progress.mastery, 6);
+            let line = row_line(
+                &format!(
+                    "{} {}",
+                    fit_width(&node.title, (inner.width as usize).saturating_sub(9)),
+                    bar
+                ),
+                "",
+                inner.width as usize,
+                if selected { theme::TEXT } else { theme::MUTED },
+                theme::FAINT,
+            );
+            frame.render_widget(
+                Paragraph::new(line).style(Style::default().bg(background)),
+                rect,
+            );
+            self.hitboxes.push(Hitbox {
+                rect,
+                action: Action::MapRow(index),
+            });
+        }
+        if self.graph.nodes.is_empty() {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "No subjects yet.",
+                    Style::default().fg(theme::MUTED),
+                )),
+                inner,
+            );
+        }
+        let right_block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::BORDER))
+            .title(Span::styled(
+                " Subject links ",
+                Style::default().fg(theme::MUTED),
+            ))
+            .style(Style::default().bg(theme::PANEL));
+        let inner_right = right_block.inner(right);
+        frame.render_widget(right_block, right);
+        let buttons_height = 3_u16;
+        if inner_right.height > buttons_height + 1 {
+            let body = Rect {
+                x: inner_right.x,
+                y: inner_right.y,
+                width: inner_right.width,
+                height: inner_right.height - buttons_height - 1,
+            };
+            render_markdown_scrolled(
+                frame,
+                body,
+                &self.map_detail,
+                &mut self.map_scroll,
+                theme::PANEL,
+            );
+            let buttons = Rect {
+                x: inner_right.x,
+                y: inner_right.bottom() - buttons_height,
+                width: inner_right.width,
+                height: buttons_height,
+            };
+            let half = buttons.width.saturating_sub(1) / 2;
+            self.button(
+                frame,
+                Rect {
+                    x: buttons.x,
+                    y: buttons.y,
+                    width: half,
+                    height: 3,
+                },
+                "Study subject",
+                ButtonKind::Primary,
+                !self.graph.nodes.is_empty(),
+                Action::StudyMapSubject,
+            );
+            self.button(
+                frame,
+                Rect {
+                    x: buttons.x + half + 1,
+                    y: buttons.y,
+                    width: buttons.width.saturating_sub(half + 1),
+                    height: 3,
+                },
+                "Refresh",
+                ButtonKind::Secondary,
+                true,
+                Action::RefreshMap,
+            );
+        }
+    }
+
+    fn render_settings(&mut self, frame: &mut Frame, area: Rect) {
+        let width = area.width.saturating_sub(4).min(92);
+        let x = area.x + (area.width.saturating_sub(width)) / 2;
+        let top = Rect {
+            x,
+            y: area.y,
+            width,
+            height: 3,
+        };
+        let third = width.saturating_sub(2) / 3;
+        self.button(
+            frame,
+            Rect {
+                x,
+                y: top.y,
+                width: third,
+                height: 3,
+            },
+            "Save",
+            ButtonKind::Primary,
+            true,
+            Action::SettingsSave,
+        );
+        self.button(
+            frame,
+            Rect {
+                x: x + third + 1,
+                y: top.y,
+                width: third,
+                height: 3,
+            },
+            "Test connection",
+            ButtonKind::Secondary,
+            true,
+            Action::SettingsTest,
+        );
+        self.button(
+            frame,
+            Rect {
+                x: x + 2 * (third + 1),
+                y: top.y,
+                width: width.saturating_sub(2 * (third + 1)),
+                height: 3,
+            },
+            "Clear stored key",
+            ButtonKind::Danger,
+            true,
+            Action::SettingsClearKey,
+        );
+        let status_rect = Rect {
+            x,
+            y: area.y + 3,
+            width,
+            height: 1,
+        };
+        let status_style = if self.settings_ok {
+            Style::default().fg(theme::TEAL)
+        } else {
+            Style::default().fg(theme::ERROR)
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                fit_width(&self.settings_status, width as usize),
+                status_style,
+            )),
+            status_rect,
+        );
+        let fields_area = Rect {
+            x,
+            y: area.y + 5,
+            width,
+            height: area.height.saturating_sub(5),
+        };
+        if fields_area.height < 4 {
+            return;
+        }
+        if self.settings_total_height > 0 {
+            self.settings_scroll = self.settings_scroll.min(
+                self.settings_total_height
+                    .saturating_sub(fields_area.height as usize),
+            );
+        }
+        let provider = self.settings.provider.text().trim().to_owned();
+        self.settings.api_key.placeholder = if self.secrets.has_key(&provider) {
+            "stored key · blank keeps it".to_owned()
+        } else {
+            let env = self.settings.key_env.text().trim().to_owned();
+            if !env.is_empty() && std::env::var(&env).is_ok() {
+                format!("using {env}")
+            } else {
+                "not set".to_owned()
+            }
+        };
+        let mut y =
+            i32::from(fields_area.y) - i32::try_from(self.settings_scroll).unwrap_or(i32::MAX);
+        let mut total = 0_usize;
+        for field in SettingsField::ALL {
+            let input_height = if field == SettingsField::Mcp { 7 } else { 3 };
+            let label_height = 1_u16;
+            let gap = 1_u16;
+            let block_height = label_height + input_height + gap;
+            total += block_height as usize;
+            let labels = [
+                (SettingsField::Workspace, "Workspace"),
+                (SettingsField::Provider, "Provider"),
+                (SettingsField::BaseUrl, "Base URL"),
+                (SettingsField::Model, "Model"),
+                (SettingsField::KeyEnv, "API key environment variable"),
+                (SettingsField::ApiKey, "API key"),
+                (SettingsField::Mcp, "MCP servers (JSON)"),
+            ];
+            let label = labels
+                .iter()
+                .find(|(candidate, _)| *candidate == field)
+                .map_or("", |(_, label)| *label);
+            let label_y = y;
+            let input_y = y + i32::from(label_height);
+            if label_y >= i32::from(fields_area.y) && label_y < i32::from(fields_area.bottom()) {
+                draw_field_label(
+                    frame,
+                    Rect {
+                        x,
+                        y: label_y as u16,
+                        width,
+                        height: 1,
+                    },
+                    label,
+                    self.focus == Focus::Setting(field),
+                );
+            }
+            if input_y >= i32::from(fields_area.y)
+                && input_y + i32::from(input_height) <= i32::from(fields_area.bottom())
+            {
+                let input_rect = Rect {
+                    x,
+                    y: input_y as u16,
+                    width,
+                    height: input_height,
+                };
+                let focused = self.focus == Focus::Setting(field);
+                let cursor = self
+                    .settings
+                    .field_mut(field)
+                    .render(frame, input_rect, focused);
+                if let Some(cursor) = cursor {
+                    self.cursor = Some(cursor);
+                }
+                self.hitboxes.push(Hitbox {
+                    rect: input_rect,
+                    action: Action::Focus(Focus::Setting(field)),
+                });
+            }
+            y += i32::from(block_height);
+        }
+        let profile_title_y = y;
+        if profile_title_y >= i32::from(fields_area.y)
+            && profile_title_y < i32::from(fields_area.bottom())
+        {
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(
+                        "Learner model",
+                        Style::default()
+                            .fg(theme::ACCENT)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        "  accumulated across sessions",
+                        Style::default().fg(theme::FAINT),
+                    ),
+                ])),
+                Rect {
+                    x,
+                    y: profile_title_y as u16,
+                    width,
+                    height: 1,
+                },
+            );
+        }
+        total += 1;
+        let profile_lines = markdown_lines(&self.reasoning_preview, width as usize);
+        let visible_start = i32::from(fields_area.y);
+        let visible_end = i32::from(fields_area.bottom());
+        for (index, line) in profile_lines.iter().enumerate() {
+            let line_y = profile_title_y + 1 + i32::try_from(index).unwrap_or(i32::MAX);
+            if line_y >= visible_start && line_y < visible_end {
+                frame.render_widget(
+                    Paragraph::new(line.clone()).style(Style::default().bg(theme::BACKDROP)),
+                    Rect {
+                        x,
+                        y: line_y as u16,
+                        width,
+                        height: 1,
+                    },
+                );
+            }
+        }
+        total += profile_lines.len();
+        total += 1;
+        let config_y =
+            profile_title_y + 1 + i32::try_from(profile_lines.len()).unwrap_or(i32::MAX) + 1;
+        if config_y >= i32::from(fields_area.y) && config_y < i32::from(fields_area.bottom()) {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    fit_width(
+                        &format!("Config: {}", self.paths.config_file.display()),
+                        width as usize,
+                    ),
+                    Style::default().fg(theme::FAINT),
+                )),
+                Rect {
+                    x,
+                    y: config_y as u16,
+                    width,
+                    height: 1,
+                },
+            );
+        }
+        self.settings_total_height = total;
+        if total > fields_area.height as usize {
+            let mut state = ScrollbarState::new(total)
+                .position(self.settings_scroll)
+                .viewport_content_length(fields_area.height as usize);
+            frame.render_stateful_widget(
+                Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                    .style(Style::default().fg(theme::FAINT))
+                    .thumb_style(Style::default().fg(theme::ACCENT_SOFT))
+                    .track_style(Style::default().fg(theme::PANEL)),
+                Rect {
+                    x: fields_area.x + fields_area.width - 1,
+                    y: fields_area.y,
+                    width: 1,
+                    height: fields_area.height,
+                },
+                &mut state,
+            );
+        }
+    }
+
+    fn render_picker(&mut self, frame: &mut Frame, area: Rect) {
+        let width = area.width.saturating_sub(4).min(88);
+        let height = area.height.saturating_sub(4).min(22);
+        let rect = centered(area, width, height);
+        let list_height = height.saturating_sub(4 + 3);
+        if let Some(picker) = self.picker.as_mut() {
+            picker.keep_visible(list_height as usize);
+        }
+        let Some(picker) = self.picker.clone() else {
+            return;
+        };
+        let picker = &picker;
+        frame.render_widget(Clear, rect);
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::ACCENT))
+            .title(Span::styled(
+                " Choose a lesson file ",
+                Style::default().fg(theme::ACCENT),
+            ))
+            .style(Style::default().bg(theme::PANEL));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+        if inner.height < 5 {
+            return;
+        }
+        let path_rect = Rect {
+            x: inner.x,
+            y: inner.y,
+            width: inner.width,
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                fit_width(&picker.cwd.display().to_string(), inner.width as usize),
+                Style::default().fg(theme::MUTED),
+            )),
+            path_rect,
+        );
+        let buttons_height = 3_u16;
+        let list_height = inner.height.saturating_sub(1 + buttons_height);
+        for (index, entry) in picker
+            .entries
+            .iter()
+            .enumerate()
+            .skip(picker.scroll)
+            .take(list_height as usize)
+        {
+            let y = inner.y + 1 + (index - picker.scroll) as u16;
+            let row = Rect {
+                x: inner.x,
+                y,
+                width: inner.width,
+                height: 1,
+            };
+            let selected = index == picker.index;
+            let background = if selected {
+                theme::SELECTED
+            } else {
+                theme::PANEL
+            };
+            let prefix = if entry.is_dir { "▸ " } else { "  " };
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    fit_width(&format!("{prefix}{}", entry.name), row.width as usize),
+                    Style::default()
+                        .fg(if entry.is_dir {
+                            theme::ACCENT_SOFT
+                        } else {
+                            theme::TEXT
+                        })
+                        .bg(background),
+                )),
+                row,
+            );
+            self.modal_hitboxes.push(Hitbox {
+                rect: row,
+                action: Action::PickerEntry(index),
+            });
+        }
+        let buttons_y = inner.bottom() - buttons_height;
+        let half = inner.width.saturating_sub(1) / 2;
+        let can_use = picker.current().is_some_and(|entry| !entry.is_dir);
+        self.modal_button(
+            frame,
+            Rect {
+                x: inner.x,
+                y: buttons_y,
+                width: half,
+                height: 3,
+            },
+            "Use file",
+            ButtonKind::Primary,
+            can_use,
+            Action::PickerConfirm,
+        );
+        self.modal_button(
+            frame,
+            Rect {
+                x: inner.x + half + 1,
+                y: buttons_y,
+                width: inner.width.saturating_sub(half + 1),
+                height: 3,
+            },
+            "Cancel",
+            ButtonKind::Secondary,
+            true,
+            Action::PickerCancel,
+        );
+    }
+
+    fn render_confirm(&mut self, frame: &mut Frame, area: Rect) {
+        let rect = centered(area, area.width.saturating_sub(8).min(64), 10);
+        frame.render_widget(Clear, rect);
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::WARNING))
+            .title(Span::styled(
+                " End this session? ",
+                Style::default().fg(theme::WARNING),
+            ))
+            .style(Style::default().bg(theme::PANEL));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    "The plan, transcript, and notes are saved.",
+                    Style::default().fg(theme::TEXT),
+                )),
+                Line::from(Span::styled(
+                    "You can resume the lesson from the library and practise again.",
+                    Style::default().fg(theme::MUTED),
+                )),
+            ]),
+            Rect {
+                x: inner.x,
+                y: inner.y + 1,
+                width: inner.width,
+                height: 2,
+            },
+        );
+        let buttons_y = inner.bottom() - 3;
+        let half = inner.width.saturating_sub(1) / 2;
+        self.modal_button(
+            frame,
+            Rect {
+                x: inner.x,
+                y: buttons_y,
+                width: half,
+                height: 3,
+            },
+            "Keep going",
+            ButtonKind::Secondary,
+            true,
+            Action::CancelModal,
+        );
+        self.modal_button(
+            frame,
+            Rect {
+                x: inner.x + half + 1,
+                y: buttons_y,
+                width: inner.width.saturating_sub(half + 1),
+                height: 3,
+            },
+            "End session",
+            ButtonKind::Danger,
+            true,
+            Action::ConfirmFinish,
+        );
+    }
+
+    fn render_error(&mut self, frame: &mut Frame, area: Rect, error: &str) {
+        let width = area.width.saturating_sub(6).min(80);
+        let height = area.height.saturating_sub(4).min(16);
+        let rect = centered(area, width, height);
+        frame.render_widget(Clear, rect);
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::ERROR))
+            .title(Span::styled(
+                " Something went wrong ",
+                Style::default().fg(theme::ERROR),
+            ))
+            .style(Style::default().bg(theme::PANEL));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+        let buttons_height = 3_u16;
+        let message_area = Rect {
+            x: inner.x,
+            y: inner.y,
+            width: inner.width,
+            height: inner.height.saturating_sub(buttons_height + 1),
+        };
+        let lines = wrap_styled(
+            &markdown_text_lines(error, message_area.width as usize),
+            message_area.width as usize,
+        );
+        frame.render_widget(
+            Paragraph::new(lines)
+                .style(Style::default().bg(theme::PANEL))
+                .scroll((0, 0)),
+            message_area,
+        );
+        let buttons_y = inner.bottom() - buttons_height;
+        let half = inner.width.saturating_sub(1) / 2;
+        self.modal_button(
+            frame,
+            Rect {
+                x: inner.x,
+                y: buttons_y,
+                width: half,
+                height: 3,
+            },
+            "Try again",
+            ButtonKind::Secondary,
+            self.session_tx.is_some(),
+            Action::Retry,
+        );
+        self.modal_button(
+            frame,
+            Rect {
+                x: inner.x + half + 1,
+                y: buttons_y,
+                width: inner.width.saturating_sub(half + 1),
+                height: 3,
+            },
+            "Dismiss",
+            ButtonKind::Muted,
+            true,
+            Action::DismissError,
+        );
+    }
+
+    fn render_busy(&mut self, frame: &mut Frame, area: Rect) {
+        let rect = centered(area, area.width.saturating_sub(8).min(62), 5);
+        frame.render_widget(Clear, rect);
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::ACCENT_SOFT))
+            .style(Style::default().bg(theme::PANEL));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+        let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+        let spinner = frames[self.spinner % frames.len()];
+        let status = if self.busy_status.is_empty() {
+            "Working...".to_owned()
+        } else {
+            self.busy_status.clone()
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(format!("{spinner}  "), Style::default().fg(theme::ACCENT)),
+                Span::styled(
+                    fit_width(&status, inner.width.saturating_sub(4) as usize),
+                    Style::default().fg(theme::TEXT),
+                ),
+            ]))
+            .style(Style::default().bg(theme::PANEL)),
+            inner,
+        );
+    }
+
+    fn render_named_input(&mut self, frame: &mut Frame, focus: Focus, rect: Rect) {
+        let focused = self.focus == focus;
+        let cursor = match focus {
+            Focus::Subject => self.subject.render(frame, rect, focused),
+            Focus::Goal => self.goal.render(frame, rect, focused),
+            Focus::ImportPath => self.import_path.render(frame, rect, focused),
+            Focus::Thinking => self.thinking.render(frame, rect, focused),
+            Focus::Setting(field) => self.settings.field_mut(field).render(frame, rect, focused),
+            Focus::None => None,
+        };
+        if let Some(cursor) = cursor {
+            self.cursor = Some(cursor);
+        }
+        self.hitboxes.push(Hitbox {
+            rect,
+            action: Action::Focus(focus),
+        });
+    }
+
+    fn button(
+        &mut self,
+        frame: &mut Frame,
+        rect: Rect,
+        label: &str,
+        kind: ButtonKind,
+        enabled: bool,
+        action: Action,
+    ) {
+        draw_button(frame, rect, label, kind, enabled);
+        if enabled {
+            self.hitboxes.push(Hitbox { rect, action });
+        }
+    }
+
+    fn modal_button(
+        &mut self,
+        frame: &mut Frame,
+        rect: Rect,
+        label: &str,
+        kind: ButtonKind,
+        enabled: bool,
+        action: Action,
+    ) {
+        draw_button(frame, rect, label, kind, enabled);
+        if enabled {
+            self.modal_hitboxes.push(Hitbox { rect, action });
+        }
+    }
+}
+
+fn centered(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+    Rect {
+        x: area.x + (area.width.saturating_sub(width)) / 2,
+        y: area.y + (area.height.saturating_sub(height)) / 2,
+        width,
+        height,
+    }
+}
+
+fn fit_width(value: &str, width: usize) -> String {
+    if width == 0 {
+        return String::new();
+    }
+    if value.width() <= width {
+        return value.to_owned();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for character in value.chars() {
+        let character_width = UnicodeWidthChar::width(character).unwrap_or(0);
+        if used + character_width >= width {
+            break;
+        }
+        out.push(character);
+        used += character_width;
+    }
+    out.push('…');
+    out
+}
+
+fn row_line(
+    left: &str,
+    right: &str,
+    width: usize,
+    left_color: ratatui::style::Color,
+    right_color: ratatui::style::Color,
+) -> Line<'static> {
+    let right_width = right.width();
+    let left = fit_width(left, width.saturating_sub(right_width + 1));
+    let pad = width.saturating_sub(left.width() + right_width);
+    Line::from(vec![
+        Span::styled(left, Style::default().fg(left_color)),
+        Span::raw(" ".repeat(pad)),
+        Span::styled(right.to_owned(), Style::default().fg(right_color)),
+    ])
+}
+
+fn limited_wrap(text: &str, width: usize, max: usize) -> Vec<String> {
+    let mut lines = wrap_words(text, width.max(4));
+    if lines.len() > max {
+        lines.truncate(max);
+        if let Some(last) = lines.last_mut() {
+            last.push('…');
+        }
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+fn markdown_lines(text: &str, width: usize) -> Vec<Line<'static>> {
+    wrap_styled(&markdown::render(text, width), width)
+}
+
+fn markdown_text_lines(text: &str, width: usize) -> Vec<Line<'static>> {
+    markdown_lines(text, width)
+}
+
+fn render_markdown_scrolled(
+    frame: &mut Frame,
+    area: Rect,
+    text: &str,
+    scroll: &mut usize,
+    background: ratatui::style::Color,
+) {
+    if area.width < 2 || area.height == 0 {
+        return;
+    }
+    let content_width = area.width.saturating_sub(1) as usize;
+    let lines = markdown_lines(text, content_width);
+    let total = lines.len();
+    let height = area.height as usize;
+    let max = total.saturating_sub(height);
+    *scroll = (*scroll).min(max);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .scroll((*scroll as u16, 0))
+            .style(Style::default().bg(background)),
+        area,
+    );
+    if total > height {
+        let mut state = ScrollbarState::new(total)
+            .position(*scroll)
+            .viewport_content_length(height);
+        frame.render_stateful_widget(
+            Scrollbar::new(ScrollbarOrientation::VerticalRight)
+                .style(Style::default().fg(theme::FAINT))
+                .thumb_style(Style::default().fg(theme::ACCENT_SOFT))
+                .track_style(Style::default().fg(theme::PANEL)),
+            Rect {
+                x: area.x + area.width - 1,
+                y: area.y,
+                width: 1,
+                height: area.height,
+            },
+            &mut state,
+        );
+    }
+}
