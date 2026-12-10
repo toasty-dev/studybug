@@ -1,30 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="812" height="812" viewBox="0 0 812 812" role="img" aria-labelledby="title desc">
   <title id="title">StudyBug</title>
-  <desc id="desc">A flat yellow stick insect in front of a rounded, full-screen terminal.</desc>
+  <desc id="desc">A flat yellow stick insect with a drop shadow on a rounded dark background.</desc>
   <defs>
-    <clipPath id="screen">
-      <rect width="812" height="812" rx="64"/>
-    </clipPath>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="22" stdDeviation="20" flood-color="#000000" flood-opacity="0.75"/>
+    </filter>
   </defs>
 
-  <g clip-path="url(#screen)">
-    <rect width="812" height="812" fill="#0f1318"/>
-    <rect width="812" height="68" fill="#171c23"/>
-    <circle cx="42" cy="34" r="7" fill="#3a4452"/>
-    <circle cx="68" cy="34" r="7" fill="#3a4452"/>
-    <circle cx="94" cy="34" r="7" fill="#3a4452"/>
+  <rect width="812" height="812" rx="64" fill="#171c23"/>
 
-    <!-- Text as abstract lines -->
-    <rect x="50" y="116" width="238" height="18" rx="9" fill="#f2c14e"/>
-    <rect x="50" y="154" width="382" height="12" rx="6" fill="#f2c14e" opacity="0.7"/>
-    <rect x="50" y="184" width="294" height="12" rx="6" fill="#f2c14e" opacity="0.45"/>
-
-    <g fill="none" stroke="#f2c14e" stroke-linecap="round" stroke-linejoin="round">
-      <path d="M406 300L406 656" stroke-width="25"/>
-      <path d="M406 300L365 232M406 300L447 232" stroke-width="19"/>
-      <path d="M406 382L300 326L244 382M406 382L512 326L568 382" stroke-width="23"/>
-      <path d="M406 468L282 462L220 538M406 468L530 462L592 538" stroke-width="23"/>
-      <path d="M406 552L300 606L244 682M406 552L512 606L568 682" stroke-width="23"/>
-    </g>
+  <g filter="url(#shadow)" fill="none" stroke="#f2c14e" stroke-linecap="round" stroke-linejoin="round"
+     transform="translate(406 406) scale(1.08) translate(-406 -426)">
+    <path d="M406 300L406 656" stroke-width="25"/>
+    <path d="M406 300L365 232M406 300L447 232" stroke-width="19"/>
+    <path d="M406 382L300 326L244 382M406 382L512 326L568 382" stroke-width="23"/>
+    <path d="M406 468L282 462L220 538M406 468L530 462L592 538" stroke-width="23"/>
+    <path d="M406 552L300 606L244 682M406 552L512 606L568 682" stroke-width="23"/>
   </g>
 </svg>
