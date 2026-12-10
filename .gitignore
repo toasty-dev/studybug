@@ -20,3 +20,6 @@ sessions/
 
 # Claude Code local settings
 .claude/settings.local.json
+
+# Tests stay local, outside the published repository
+/tests/
