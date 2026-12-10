@@ -72,7 +72,7 @@ Debian and Ubuntu package a Rust older than 1.89. Install [rustup](https://rustu
 Then:
 
 ```sh
-git clone <repo-url> studybug
+git clone https://github.com/toasty-dev/studybug.git
 cd studybug
 cargo build --release
 ./target/release/studybug
@@ -87,7 +87,7 @@ Optional import tools: `pdftotext` for PDF, `unzip` for Office/OpenDocument/EPUB
 3. Clone and build:
 
 ```powershell
-git clone <repo-url> studybug
+git clone https://github.com/toasty-dev/studybug.git
 cd studybug
 cargo build --release
 .\target\release\studybug.exe
