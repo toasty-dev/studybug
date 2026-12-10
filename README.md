@@ -43,19 +43,19 @@ Requires Rust 1.89 or newer and ALSA development headers for microphone support.
 
 ```sh
 # Arch
-sudo pacman -S --needed rust pkgconf alsa-lib
+sudo pacman -S --needed base-devel rust pkgconf alsa-lib
 
 # Debian / Ubuntu
 sudo apt install build-essential pkg-config libasound2-dev
 
 # Fedora
-sudo dnf install gcc make pkgconf-pkg-config alsa-lib-devel
+sudo dnf install gcc make pkgconf-pkg-config alsa-lib-devel rust cargo
 
 # openSUSE
 sudo zypper install gcc make pkg-config alsa-devel cargo rust
 
 # Void
-sudo xbps-install -S rust cargo pkg-config alsa-lib-devel
+sudo xbps-install -S base-devel rust cargo pkgconf alsa-lib-devel
 
 # Alpine
 sudo apk add build-base rust cargo pkgconf alsa-lib-dev
@@ -67,7 +67,7 @@ sudo emerge --ask dev-lang/rust dev-util/pkgconf media-libs/alsa-lib
 nix-shell -p rustc cargo pkg-config alsa-lib
 ```
 
-Some distributions package a Rust older than 1.89. Use [rustup](https://rustup.rs) in that case.
+Debian and Ubuntu package a Rust older than 1.89. Install [rustup](https://rustup.rs) there, or on any distribution whose Rust is older than 1.89.
 
 Then:
 
