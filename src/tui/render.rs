@@ -939,8 +939,8 @@ impl App {
             return 0;
         }
         if self.image_picker.is_some() {
-            let by_aspect = u16::try_from(u32::from(width) * 9 / 16).unwrap_or(10);
-            by_aspect.clamp(5, 10).min(area_height / 3)
+            let by_aspect = u16::try_from(u32::from(width) * 9 / 16).unwrap_or(12);
+            by_aspect.clamp(6, 18).min(area_height / 2)
         } else {
             4
         }

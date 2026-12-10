@@ -8,20 +8,20 @@
 
 StudyBug is not a chat window with a syllabus attached. It is a local-first study harness with four stages:
 
-1. **Measure** what you already understand.
-2. **Plan** a lesson from that starting point.
-3. **Teach** with predictions, explanations, and repairs.
-4. **Practice** retrieval without giving away the concept.
+1. **Measure**: find what you know.
+2. **Plan**: build a lesson from there.
+3. **Teach**: predict, explain, repair.
+4. **Practice**: retrieve it without being told which idea to use.
 
 Everything is saved as readable files: subjects, lessons, questions, notes, diagrams, and a learner model.
 
 ## Preview
 
-![Study session](assets/screenshots/study.png)
-
-![Lesson map](assets/screenshots/map.png)
-
-[Library preview](assets/screenshots/library.png) · [Settings preview](assets/screenshots/settings.png)
+| Study | Lesson map |
+|---|---|
+| [![Study session](assets/screenshots/study.png)](assets/screenshots/study.png) | [![Lesson map](assets/screenshots/map.png)](assets/screenshots/map.png) |
+| **Library** | **Settings** |
+| [![Library](assets/screenshots/library.png)](assets/screenshots/library.png) | [![Settings](assets/screenshots/settings.png)](assets/screenshots/settings.png) |
 
 ## Why it is different
 
@@ -153,6 +153,10 @@ cargo build --release
 ```
 
 The test suite covers storage, imports, prompts, diagrams, the full teaching flow, TUI rendering, MCP, and HTTP provider round trips. Live provider and Phonon stream tests are ignored by default.
+
+## Credits
+
+Inspired by [LearnHarness](https://learnharness.ai/). No LearnHarness code is used.
 
 ## License
 

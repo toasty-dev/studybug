@@ -384,19 +384,32 @@ fn visual_cursor(text: &str, row: usize, col: usize, width: usize) -> (Vec<Strin
     let mut cursor_line = 0;
     let mut cursor_col = 0;
     for (index, logical) in text.split('\n').enumerate() {
-        let wrapped = wrap_plain(logical, width);
-        let count = wrapped.len().max(1);
+        let (wrapped, ranges) = wrap_line(logical, width);
         if index == row {
-            cursor_line = lines.len() + col / width;
-            cursor_col = col % width;
+            let (line, column) = ranges
+                .iter()
+                .enumerate()
+                .find_map(|(line, (start, end))| {
+                    (*start..=*end)
+                        .contains(&col)
+                        .then_some((line, col.saturating_sub(*start)))
+                })
+                .or_else(|| {
+                    ranges
+                        .iter()
+                        .enumerate()
+                        .find(|(_, (start, _))| col < *start)
+                        .map(|(line, _)| (line, 0))
+                })
+                .unwrap_or_else(|| {
+                    let line = wrapped.len().saturating_sub(1);
+                    let end = ranges.get(line).map_or(0, |(_, end)| *end);
+                    (line, end)
+                });
+            cursor_line = lines.len() + line;
+            cursor_col = column;
         }
-        for line in wrapped {
-            lines.push(line);
-        }
-        if index == row {
-            cursor_line = cursor_line.min(lines.len().saturating_sub(1));
-            let _ = count;
-        }
+        lines.extend(wrapped);
     }
     if lines.is_empty() {
         lines.push(String::new());
@@ -408,19 +421,49 @@ pub fn wrap_plain(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut out = Vec::new();
     for logical in text.split('\n') {
-        let characters: Vec<char> = logical.chars().collect();
-        if characters.is_empty() {
-            out.push(String::new());
-            continue;
-        }
-        for chunk in characters.chunks(width) {
-            out.push(chunk.iter().collect());
-        }
+        out.extend(wrap_line(logical, width).0);
     }
     if out.is_empty() {
         out.push(String::new());
     }
     out
+}
+
+fn wrap_line(line: &str, width: usize) -> (Vec<String>, Vec<(usize, usize)>) {
+    let width = width.max(1);
+    let characters: Vec<char> = line.chars().collect();
+    if characters.is_empty() {
+        return (vec![String::new()], vec![(0, 0)]);
+    }
+    let mut ranges = Vec::new();
+    let mut start = 0;
+    while start < characters.len() {
+        let remaining = characters.len() - start;
+        if remaining <= width {
+            ranges.push((start, characters.len()));
+            break;
+        }
+        let limit = start + width;
+        let space = (start..limit)
+            .rev()
+            .find(|index| characters[*index].is_whitespace());
+        if let Some(space) = space {
+            if space == start {
+                start += 1;
+                continue;
+            }
+            ranges.push((start, space));
+            start = space + 1;
+        } else {
+            ranges.push((start, limit));
+            start = limit;
+        }
+    }
+    let lines = ranges
+        .iter()
+        .map(|(start, end)| characters[*start..*end].iter().collect())
+        .collect();
+    (lines, ranges)
 }
 
 pub fn wrap_words(text: &str, width: usize) -> Vec<String> {
@@ -729,8 +772,17 @@ mod tests {
     #[test]
     fn wrapping_is_stable() {
         assert_eq!(wrap_plain("abcdef", 3), vec!["abc", "def"]);
+        assert_eq!(wrap_plain("hello world", 7), vec!["hello", "world"]);
+        assert_eq!(wrap_plain("abc def ghi", 8), vec!["abc def", "ghi"]);
         assert_eq!(wrap_words("one two three", 7), vec!["one two", "three"]);
         assert_eq!(wrap_plain("a\n\nb", 10), vec!["a", "", "b"]);
+    }
+
+    #[test]
+    fn word_wrap_keeps_cursor_on_the_word() {
+        let (lines, line, column) = visual_cursor("hello world", 0, 8, 7);
+        assert_eq!(lines, vec!["hello", "world"]);
+        assert_eq!((line, column), (1, 2));
     }
 
     #[test]
