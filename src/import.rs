@@ -468,6 +468,7 @@ fn numbered_entries<'a>(entries: &'a [String], prefix: &str, suffix: &str) -> Ve
 fn strip_xml(input: &str) -> String {
     let mut out = String::with_capacity(input.len() / 3);
     let mut characters = input.chars().peekable();
+    let mut cell_depth = 0_usize;
     while let Some(character) = characters.next() {
         if character == '<' {
             let mut tag = String::new();
@@ -490,7 +491,13 @@ fn strip_xml(input: &str) -> String {
                 .unwrap_or("")
                 .trim_end_matches('/');
             let local = name.rsplit(':').next().unwrap_or(name);
-            if local == "br" || local == "line-break" {
+            let cell = matches!(local, "tc" | "td" | "table-cell");
+            if closing && cell {
+                cell_depth = cell_depth.saturating_sub(1);
+                out.push('\t');
+            } else if !closing && !self_closing && cell {
+                cell_depth += 1;
+            } else if local == "br" || local == "line-break" {
                 out.push('\n');
             } else if local == "tab" {
                 out.push('\t');
@@ -502,9 +509,11 @@ fn strip_xml(input: &str) -> String {
                     "p" | "row" | "tr" | "table-row" | "h" | "list-item" | "page"
                 )
             {
-                out.push('\n');
-            } else if closing && (local == "tc" || local == "td" || local == "table-cell") {
-                out.push('\t');
+                if local == "p" && cell_depth > 0 {
+                    out.push(' ');
+                } else {
+                    out.push('\n');
+                }
             }
         } else {
             out.push(character);
@@ -918,13 +927,15 @@ mod tests {
         let Some(odt) = make_archive(
             &[(
                 "content.xml",
-                "<office:document-content><text:p>Lecture notes</text:p></office:document-content>",
+                "<office:document-content><text:p>Lecture notes</text:p><table:table><table:table-row><table:table-cell><text:p>A</text:p></table:table-cell><table:table-cell><text:p>B</text:p></table:table-cell></table:table-row></table:table></office:document-content>",
             )],
             "notes.odt",
         ) else {
             return;
         };
-        assert!(read_lesson_file(&odt).unwrap().contains("Lecture notes"));
+        let text = read_lesson_file(&odt).unwrap();
+        assert!(text.contains("Lecture notes"));
+        assert!(text.contains("A\tB"));
         let _ = fs::remove_file(odt);
         let Some(epub) = make_archive(
             &[
