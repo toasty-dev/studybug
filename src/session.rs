@@ -287,7 +287,7 @@ impl SessionController {
             body.push_format(format_args!("**Why this matters:** {}", why.trim()));
         }
         let label = format!(
-            "Measure · {} of {} prerequisites",
+            "Pretest · {} of {} prerequisites",
             (measured + 1).min(total),
             total
         );
@@ -1391,7 +1391,7 @@ fn answer_feedback(question: &QuestionSpec, record: &QuestionRecord) -> String {
 
 fn concept_status_label(status: ConceptStatus) -> &'static str {
     match status {
-        ConceptStatus::Unknown => "not measured",
+        ConceptStatus::Unknown => "not pretested",
         ConceptStatus::Gap => "gap",
         ConceptStatus::Shaky => "shaky",
         ConceptStatus::Secure => "secure",

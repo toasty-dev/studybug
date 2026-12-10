@@ -10,7 +10,7 @@ use std::path::PathBuf;
 #[command(
     name = "studybug",
     version,
-    about = "Measure, plan, teach, and practise a subject in the terminal."
+    about = "Pretest, plan, teach, and practice a subject in the terminal."
 )]
 struct Cli {
     #[command(subcommand)]

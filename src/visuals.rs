@@ -418,7 +418,7 @@ pub fn lesson_flow_svg(lesson: &LessonState) -> String {
     let Some(plan) = &lesson.plan else {
         return placeholder_svg(
             "No lesson plan yet",
-            "Finish measuring to build the lesson map.",
+            "Finish the pretest to build the lesson map.",
         );
     };
     let width = 1000_u32;
@@ -625,7 +625,7 @@ pub fn subject_graph_svg(graph: &SubjectGraph, focus_slug: Option<&str>) -> Stri
 
 pub fn lesson_flow_ascii(lesson: &LessonState) -> String {
     let Some(plan) = &lesson.plan else {
-        return "No lesson plan yet. Finish measuring to build the lesson map.".to_owned();
+        return "No lesson plan yet. Finish the pretest to build the lesson map.".to_owned();
     };
     let mut out = String::new();
     out.push_format(format_args!("{}\n\n", lesson.title));

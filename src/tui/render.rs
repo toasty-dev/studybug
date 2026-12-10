@@ -445,7 +445,7 @@ impl App {
         while index < view.history.len() && y < history_area.bottom() {
             let item = &view.history[index];
             let stage = match item.stage {
-                crate::model::Stage::Measure => "Measure",
+                crate::model::Stage::Measure => "Pretest",
                 crate::model::Stage::Teach => "Teach",
                 crate::model::Stage::Practice => "Practice",
             };
@@ -510,7 +510,7 @@ impl App {
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
-                    "   measure first, then build",
+                    "   pretest first, then build",
                     Style::default().fg(theme::FAINT),
                 ),
             ])),
@@ -1925,7 +1925,7 @@ impl App {
     pub(super) fn visual_ascii(&self) -> String {
         match self.visual_mode {
             VisualMode::Lesson => self.map_lesson.as_ref().map_or_else(
-                || "No lesson plan yet. Finish measuring to build the lesson flow.".to_owned(),
+                || "No lesson plan yet. Finish the pretest to build the lesson flow.".to_owned(),
                 visuals::lesson_flow_ascii,
             ),
             VisualMode::Subjects => visuals::subject_graph_ascii(

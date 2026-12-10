@@ -2231,7 +2231,7 @@ impl App {
             "**Subject:** {} · **Status:** {} · **Updated:** {}\n\n",
             lesson.subject_title,
             match lesson.phase {
-                Phase::Measure => "measuring",
+                Phase::Measure => "pretesting",
                 Phase::Plan => "planning",
                 Phase::Teach => "teaching",
                 Phase::Practice => "practice",
@@ -2781,7 +2781,7 @@ fn truncate_chars(value: &str, limit: usize) -> String {
 
 fn concept_status_label(status: crate::model::ConceptStatus) -> &'static str {
     match status {
-        crate::model::ConceptStatus::Unknown => "not measured",
+        crate::model::ConceptStatus::Unknown => "not pretested",
         crate::model::ConceptStatus::Gap => "gap",
         crate::model::ConceptStatus::Shaky => "shaky",
         crate::model::ConceptStatus::Secure => "secure",

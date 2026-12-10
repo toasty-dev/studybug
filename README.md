@@ -4,11 +4,11 @@
 
 <h1 align="center">StudyBug</h1>
 
-<p align="center">A terminal tutor that teaches from the edge of what you already know.</p>
+<p align="center">An AI study harness that handles the planning and research, so you can focus on learning.</p>
 
-StudyBug is not a chat window with a syllabus attached. It is a local-first study harness with four stages:
+StudyBug pretests what you know, builds a lesson around the gaps, teaches with prediction and repair, then drills retrieval.
 
-1. **Measure**: find what you know.
+1. **Pretest**: find what you know.
 2. **Plan**: build a lesson from there.
 3. **Teach**: predict, explain, repair.
 4. **Practice**: retrieve it without being told which idea to use.
@@ -23,15 +23,19 @@ Everything is saved as readable files: subjects, lessons, questions, notes, diag
 | **Library** | **Settings** |
 | [![Library](assets/screenshots/library.png)](assets/screenshots/library.png) | [![Settings](assets/screenshots/settings.png)](assets/screenshots/settings.png) |
 
-## Why it is different
+## Methodology
 
-- **It measures first.** A diagnostic finds the exact prerequisite that is missing, then builds from there.
+- **It pretests first.** A diagnostic finds the exact prerequisite that is missing, then builds from there.
 - **It repairs confusion.** A failed check triggers a smaller explanation before the lesson moves on.
 - **It saves everything.** Lessons are plain Markdown, JSON, SVG, and transcripts in a workspace you can inspect.
 - **It adapts.** Confidence, thinking, hints, and practice results feed the next lesson.
-- **It works visually.** Standard graph questions are drawn locally from compact specs; free-form diagrams use SVG.
+- **It works visually.** Standard graph questions are rendered locally; free-form diagrams such as flowcharts use model-generated SVGs.
 
 ## Install
+
+### Prebuilt binaries
+
+Download the latest Linux or Windows archive from the [Releases](../../releases) page.
 
 ### Linux
 
@@ -46,7 +50,24 @@ sudo apt install build-essential pkg-config libasound2-dev
 
 # Fedora
 sudo dnf install gcc make pkgconf-pkg-config alsa-lib-devel
+
+# openSUSE
+sudo zypper install gcc make pkg-config alsa-devel cargo rust
+
+# Void
+sudo xbps-install -S rust cargo pkg-config alsa-lib-devel
+
+# Alpine
+sudo apk add build-base rust cargo pkgconf alsa-lib-dev
+
+# Gentoo
+sudo emerge --ask dev-lang/rust dev-util/pkgconf media-libs/alsa-lib
+
+# NixOS
+nix-shell -p rustc cargo pkg-config alsa-lib
 ```
+
+Some distributions package a Rust older than 1.89. Use [rustup](https://rustup.rs) in that case.
 
 Then:
 
@@ -72,7 +93,7 @@ cargo build --release
 .\target\release\studybug.exe
 ```
 
-Tagged GitHub releases build Linux and Windows binaries automatically through `.github/workflows/release.yml`. Prebuilt binaries are not published yet.
+The release workflow builds Linux and Windows archives on version tags.
 
 ## Configure a provider
 
@@ -99,7 +120,7 @@ Keys are never written to config. StudyBug checks `STUDYBUG_API_KEY`, `api_key_e
 
 ## Use it
 
-Type a goal, attach files if you have them, and choose **Start lesson**. StudyBug picks the base subject, measures you, builds a lesson map, then teaches.
+Type a goal, attach files if you have them, and choose **Start lesson**. StudyBug picks the base subject, pretests you, builds a lesson map, then teaches.
 
 Slash commands work in the goal box:
 

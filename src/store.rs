@@ -769,7 +769,7 @@ impl Store {
             }
         }
         if let Some(measure) = &lesson.measure {
-            out.push_str("## Measured starting point\n\n");
+            out.push_str("## Pretest starting point\n\n");
             for concept in &measure.concepts {
                 out.push_format(format_args!(
                     "- **{}** — {}\n",
@@ -957,7 +957,7 @@ pub fn short_time(value: &str) -> String {
 
 pub fn phase_label(phase: Phase) -> &'static str {
     match phase {
-        Phase::Measure => "measuring",
+        Phase::Measure => "pretesting",
         Phase::Plan => "planning",
         Phase::Teach => "teaching",
         Phase::Practice => "practice",
@@ -967,7 +967,7 @@ pub fn phase_label(phase: Phase) -> &'static str {
 
 fn stage_label(stage: crate::model::Stage) -> &'static str {
     match stage {
-        crate::model::Stage::Measure => "Measure",
+        crate::model::Stage::Measure => "Pretest",
         crate::model::Stage::Teach => "Teach",
         crate::model::Stage::Practice => "Practice",
     }
@@ -984,7 +984,7 @@ fn step_status_label(status: StepStatus) -> &'static str {
 
 fn concept_status_label(status: ConceptStatus) -> &'static str {
     match status {
-        ConceptStatus::Unknown => "not measured",
+        ConceptStatus::Unknown => "not pretested",
         ConceptStatus::Gap => "gap",
         ConceptStatus::Shaky => "shaky",
         ConceptStatus::Secure => "secure",
