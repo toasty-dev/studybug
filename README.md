@@ -15,6 +15,9 @@ StudyBug pretests what you know, builds a lesson around the gaps, teaches with p
 
 Everything is saved as readable files: subjects, lessons, questions, notes, diagrams, and a learner model.
 
+# AI USAGE DISCLAIMER
+Another heavily AI assisted project, I needed this for my mid terms and thought it would be cool to have my own over learnharness even though they have a perfectly fine product studybug has several features they lack! This has been great for my personal usage in school and i just really thought it could be useful for more people to have and be able to use, most likely will be pushing a few updates and keeping it slightly maintained as well as some actual code review instead of meat proxying soon but yk. I used Deepseek 4.1 Flash 1017 at max effort for this project.
+
 ## Preview
 
 | Study | Lesson map |
