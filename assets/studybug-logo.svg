@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="480" viewBox="0 0 800 480" role="img" aria-labelledby="title desc">
+  <title id="title">StudyBug</title>
+  <desc id="desc">A small orange study bug standing in front of a dark terminal window.</desc>
+  <defs>
+    <style>
+      .mono { font-family: "DejaVu Sans Mono", "SFMono-Regular", Consolas, monospace; }
+      .window { fill: #171c23; stroke: #2c3743; stroke-width: 2; }
+      .bar { fill: #222b35; }
+      .line { fill: #8b97a4; font-size: 18px; }
+      .prompt { fill: #f7b267; font-size: 20px; font-weight: 700; }
+      .accent { fill: #79cab8; }
+      .word { fill: #e8eaed; font-size: 30px; font-weight: 700; letter-spacing: 1px; }
+      .tag { fill: #8b97a4; font-size: 14px; letter-spacing: 1.5px; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="800" height="480" rx="28" fill="#0f1318"/>
+  <rect x="150" y="72" width="500" height="318" rx="20" class="window"/>
+  <path d="M150 92a20 20 0 0 1 20-20h460a20 20 0 0 1 20 20v34H150z" class="bar"/>
+  <circle cx="178" cy="99" r="5" fill="#ee7474"/>
+  <circle cx="195" cy="99" r="5" fill="#ecc168"/>
+  <circle cx="212" cy="99" r="5" fill="#7ecb95"/>
+  <text x="180" y="163" class="mono prompt">$ studybug</text>
+  <text x="180" y="199" class="mono line">measure <tspan class="accent">→</tspan> plan <tspan class="accent">→</tspan> teach <tspan class="accent">→</tspan> practice</text>
+  <text x="180" y="233" class="mono line">learn by doing</text>
+  <rect x="180" y="266" width="292" height="8" rx="4" fill="#29333e"/>
+  <rect x="180" y="266" width="178" height="8" rx="4" class="accent"/>
+  <text x="180" y="304" class="mono line">confidence 72%</text>
+  <text x="180" y="338" class="mono line">subject chosen from your goal</text>
+  <text x="180" y="372" class="mono line" fill="#5d6875">▌</text>
+
+  <g stroke="#111318" stroke-width="4" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M357 317c-20-15-34-38-28-64" fill="none" stroke="#f7b267"/>
+    <path d="M443 317c20-15 34-38 28-64" fill="none" stroke="#f7b267"/>
+    <path d="M356 383l-18 24" fill="none" stroke="#f7b267"/>
+    <path d="M444 383l18 24" fill="none" stroke="#f7b267"/>
+    <path d="M372 408l-8 18" fill="none" stroke="#f7b267"/>
+    <path d="M428 408l8 18" fill="none" stroke="#f7b267"/>
+  </g>
+  <circle cx="329" cy="248" r="10" fill="#f7b267" stroke="#111318" stroke-width="4"/>
+  <circle cx="471" cy="248" r="10" fill="#f7b267" stroke="#111318" stroke-width="4"/>
+  <ellipse cx="400" cy="358" rx="72" ry="62" fill="#f7b267" stroke="#111318" stroke-width="4"/>
+  <ellipse cx="400" cy="372" rx="52" ry="38" fill="#f9c98b"/>
+  <circle cx="378" cy="348" r="9" fill="#111318"/>
+  <circle cx="422" cy="348" r="9" fill="#111318"/>
+  <circle cx="381" cy="345" r="3" fill="#ffffff"/>
+  <circle cx="425" cy="345" r="3" fill="#ffffff"/>
+  <path d="M384 376c9 10 23 10 32 0" fill="none" stroke="#111318" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="359" cy="370" r="7" fill="#eaa15f" opacity="0.9"/>
+  <circle cx="441" cy="370" r="7" fill="#eaa15f" opacity="0.9"/>
+
+  <text x="400" y="456" text-anchor="middle" class="mono word">studybug</text>
+  <text x="400" y="474" text-anchor="middle" class="mono tag">MEASURE · PLAN · TEACH · PRACTICE</text>
+</svg>

@@ -2009,10 +2009,13 @@ impl App {
         } else {
             " Off "
         };
-        let kind = if self.settings.dictation_enabled {
-            ButtonKind::Primary
+        let style = if self.settings.dictation_enabled {
+            Style::default()
+                .fg(theme::BACKDROP)
+                .bg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD)
         } else {
-            ButtonKind::Secondary
+            Style::default().fg(theme::MUTED).bg(theme::PANEL_RAISED)
         };
         let width = u16::try_from(label.chars().count()).unwrap_or(4) + 2;
         let rect = Rect {
@@ -2021,7 +2024,7 @@ impl App {
             width: width.min(inner.width),
             height: inner.height,
         };
-        draw_button(frame, rect, label, kind, true);
+        frame.render_widget(Paragraph::new(Span::styled(label, style)), rect);
         self.hitboxes.push(Hitbox {
             rect,
             action: Action::ToggleDictation,
