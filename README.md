@@ -144,7 +144,7 @@ MCP servers are commands you configure. Only add servers you trust, and use envi
 
 ## Starting a lesson
 
-The intake form asks for one thing: the goal. Drop lesson files into the goal box, use **Attach files**, or pass paths on the command line. The model chooses the subject from the goal and the attachments, reusing an existing subject when it fits. You do not manage folders.
+The intake form asks for one thing: the goal. Drop lesson files into the goal box, use **Attach files**, or pass paths on the command line. The model chooses the broad base subject from the goal and attachments, such as Physics for an AP Physics lesson or Coding for Python, reusing an existing base subject when it fits. You do not manage folders.
 
 ```sh
 studybug import notes.md lecture.pdf --goal "Understand eigenvectors"
@@ -223,7 +223,7 @@ Every model reply must be JSON; StudyBug validates four distinct options and one
 
 ## Testing
 
-The suite covers config and secret permissions, storage and atomic writes, multiple attachments, import formats (PPTX, XLSX, ODT, EPUB, RTF, notebooks, text), Unicode-safe slugs, SVG generation and rasterization, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, automatic subject choice, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and HTTP round trips through OpenAI-compatible and Anthropic-compatible mocks. 60 library tests and 2 HTTP integration tests pass.
+The suite covers config and secret permissions, storage and atomic writes, multiple attachments, import formats (PPTX, XLSX, ODT, EPUB, RTF, notebooks, text), Unicode-safe slugs, SVG generation and rasterization, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, automatic subject choice, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and HTTP round trips through OpenAI-compatible and Anthropic-compatible mocks. 61 library tests and 2 HTTP integration tests pass.
 
 A separate ignored test exercises a live provider and a real PrismSearch MCP server through measure, research, plan, practice, repair, feedback, follow-up, and learner-model generation:
 
