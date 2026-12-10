@@ -1,24 +1,30 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="812" height="812" viewBox="0 0 812 812" role="img" aria-labelledby="title desc">
   <title id="title">StudyBug</title>
-  <desc id="desc">A flat yellow stick insect in front of a full-screen terminal.</desc>
+  <desc id="desc">A flat yellow stick insect in front of a rounded, full-screen terminal.</desc>
+  <defs>
+    <clipPath id="screen">
+      <rect width="812" height="812" rx="64"/>
+    </clipPath>
+  </defs>
 
-  <rect width="812" height="812" fill="#0f1318"/>
-  <rect x="0" y="0" width="812" height="68" fill="#171c23"/>
-  <circle cx="34" cy="34" r="6" fill="#3a4452"/>
-  <circle cx="58" cy="34" r="6" fill="#3a4452"/>
-  <circle cx="82" cy="34" r="6" fill="#3a4452"/>
+  <g clip-path="url(#screen)">
+    <rect width="812" height="812" fill="#0f1318"/>
+    <rect width="812" height="68" fill="#171c23"/>
+    <circle cx="42" cy="34" r="7" fill="#3a4452"/>
+    <circle cx="68" cy="34" r="7" fill="#3a4452"/>
+    <circle cx="94" cy="34" r="7" fill="#3a4452"/>
 
-  <g fill="#f2c14e" font-family="DejaVu Sans Mono, monospace">
-    <text x="36" y="132" font-size="26" font-weight="700">$ studybug</text>
-    <text x="36" y="176" font-size="20">measure → plan → teach → practice</text>
-    <text x="36" y="212" font-size="18" opacity="0.65">learn by doing</text>
-  </g>
+    <!-- Text as abstract lines -->
+    <rect x="50" y="116" width="238" height="18" rx="9" fill="#f2c14e"/>
+    <rect x="50" y="154" width="382" height="12" rx="6" fill="#f2c14e" opacity="0.7"/>
+    <rect x="50" y="184" width="294" height="12" rx="6" fill="#f2c14e" opacity="0.45"/>
 
-  <g fill="none" stroke="#f2c14e" stroke-width="13" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M406 300L406 656"/>
-    <path d="M406 300L365 232M406 300L447 232"/>
-    <path d="M406 382L300 326L244 382M406 382L512 326L568 382"/>
-    <path d="M406 468L282 462L220 538M406 468L530 462L592 538"/>
-    <path d="M406 552L300 606L244 682M406 552L512 606L568 682"/>
+    <g fill="none" stroke="#f2c14e" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M406 300L406 656" stroke-width="25"/>
+      <path d="M406 300L365 232M406 300L447 232" stroke-width="19"/>
+      <path d="M406 382L300 326L244 382M406 382L512 326L568 382" stroke-width="23"/>
+      <path d="M406 468L282 462L220 538M406 468L530 462L592 538" stroke-width="23"/>
+      <path d="M406 552L300 606L244 682M406 552L512 606L568 682" stroke-width="23"/>
+    </g>
   </g>
 </svg>
