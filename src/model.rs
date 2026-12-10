@@ -1,7 +1,8 @@
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use chrono::{Local, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::str::FromStr;
 
 pub fn now_iso() -> String {
     Local::now().to_rfc3339_opts(SecondsFormat::Secs, true)
@@ -87,7 +88,74 @@ pub enum LinkSource {
     Planner,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum VisualKind {
+    #[default]
+    FunctionPlot,
+    NumberLine,
+    Vectors,
+    Bars,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct VisualSeries {
+    #[serde(default)]
+    pub expression: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct VisualMarker {
+    pub x: f64,
+    #[serde(default)]
+    pub y: Option<f64>,
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct VisualVector {
+    pub dx: f64,
+    pub dy: f64,
+    #[serde(default)]
+    pub label: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct VisualBar {
+    #[serde(default)]
+    pub label: String,
+    pub value: f64,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct QuestionVisual {
+    pub kind: VisualKind,
+    #[serde(default)]
+    pub alt: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub x_range: Option<[f64; 2]>,
+    #[serde(default)]
+    pub y_range: Option<[f64; 2]>,
+    #[serde(default)]
+    pub min: Option<f64>,
+    #[serde(default)]
+    pub max: Option<f64>,
+    #[serde(default)]
+    pub series: Vec<VisualSeries>,
+    #[serde(default)]
+    pub markers: Vec<VisualMarker>,
+    #[serde(default)]
+    pub vectors: Vec<VisualVector>,
+    #[serde(default)]
+    pub bars: Vec<VisualBar>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct QuestionSpec {
     pub prompt: String,
     pub options: Vec<String>,
@@ -101,6 +169,8 @@ pub struct QuestionSpec {
     #[serde(default = "default_difficulty")]
     pub difficulty: u8,
     #[serde(default)]
+    pub visual: Option<QuestionVisual>,
+    #[serde(default)]
     pub visual_svg: String,
     #[serde(default)]
     pub visual_alt: String,
@@ -108,6 +178,116 @@ pub struct QuestionSpec {
 
 fn default_difficulty() -> u8 {
     1
+}
+
+impl QuestionVisual {
+    pub fn normalize(&mut self) {
+        self.alt = self.alt.trim().to_owned();
+        self.title = self.title.trim().to_owned();
+        for series in &mut self.series {
+            series.expression = series.expression.trim().to_owned();
+            series.label = series.label.trim().to_owned();
+        }
+        for marker in &mut self.markers {
+            marker.label = marker.label.trim().to_owned();
+        }
+        for vector in &mut self.vectors {
+            vector.label = vector.label.trim().to_owned();
+        }
+        for bar in &mut self.bars {
+            bar.label = bar.label.trim().to_owned();
+        }
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure(
+            self.alt.chars().count() <= 300,
+            "visual description is too long",
+        )?;
+        ensure(
+            self.markers.len() <= 12,
+            "a visual can have at most twelve markers",
+        )?;
+        ensure(
+            self.vectors.len() <= 12,
+            "a visual can have at most twelve vectors",
+        )?;
+        ensure(
+            self.bars.len() <= 12,
+            "a visual can have at most twelve bars",
+        )?;
+        for marker in &self.markers {
+            ensure(marker.x.is_finite(), "visual marker x must be finite")?;
+            ensure(
+                marker.y.is_none_or(f64::is_finite),
+                "visual marker y must be finite",
+            )?;
+        }
+        for vector in &self.vectors {
+            ensure(
+                vector.dx.is_finite() && vector.dy.is_finite(),
+                "visual vector components must be finite",
+            )?;
+        }
+        for bar in &self.bars {
+            ensure(bar.value.is_finite(), "visual bar values must be finite")?;
+            ensure(!bar.label.trim().is_empty(), "visual bars need labels")?;
+        }
+        match self.kind {
+            VisualKind::FunctionPlot => {
+                let [x0, x1] = self.x_range.context("function plots need x_range")?;
+                let [y0, y1] = self.y_range.context("function plots need y_range")?;
+                ensure(
+                    x0.is_finite() && x1.is_finite() && x0 < x1,
+                    "x_range is invalid",
+                )?;
+                ensure(
+                    y0.is_finite() && y1.is_finite() && y0 < y1,
+                    "y_range is invalid",
+                )?;
+                ensure(!self.series.is_empty(), "function plots need a series")?;
+                ensure(self.series.len() <= 6, "a plot can have at most six series")?;
+                for series in &self.series {
+                    ensure(
+                        !series.expression.trim().is_empty(),
+                        "series expression is empty",
+                    )?;
+                    let expression = meval::Expr::from_str(&series.expression)
+                        .context("series expression is invalid")?;
+                    let _function = expression.bind("x").context("series must use only x")?;
+                }
+            }
+            VisualKind::NumberLine => {
+                let min = self.min.context("number lines need min")?;
+                let max = self.max.context("number lines need max")?;
+                ensure(
+                    min.is_finite() && max.is_finite() && min < max,
+                    "number line range is invalid",
+                )?;
+            }
+            VisualKind::Vectors => {
+                ensure(!self.vectors.is_empty(), "vector diagrams need vectors")?;
+            }
+            VisualKind::Bars => {
+                ensure(!self.bars.is_empty(), "bar charts need bars")?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl QuestionSpec {
+    pub fn has_visual(&self) -> bool {
+        self.visual.is_some() || !self.visual_svg.trim().is_empty()
+    }
+
+    pub fn visual_alt(&self) -> &str {
+        self.visual
+            .as_ref()
+            .map(|visual| visual.alt.as_str())
+            .filter(|alt| !alt.trim().is_empty())
+            .unwrap_or(self.visual_alt.as_str())
+    }
 }
 
 fn validate_visual(svg: &str, alt: &str) -> Result<()> {
@@ -159,6 +339,9 @@ impl QuestionSpec {
             concept.clone_into(&mut self.concept);
         }
         self.concept = self.concept.trim().to_owned();
+        if let Some(visual) = &mut self.visual {
+            visual.normalize();
+        }
         self.visual_svg = self.visual_svg.trim().to_owned();
         self.visual_alt = self.visual_alt.trim().to_owned();
         self.difficulty = self.difficulty.clamp(1, 3);
@@ -191,6 +374,9 @@ impl QuestionSpec {
             "a question can have at most three graduated hints",
         )?;
         validate_visual(&self.visual_svg, &self.visual_alt)?;
+        if let Some(visual) = &self.visual {
+            visual.validate()?;
+        }
         Ok(())
     }
 
@@ -775,6 +961,7 @@ mod tests {
             concept: "vectors".to_owned(),
             hints: vec![],
             difficulty: 1,
+            visual: None,
             visual_svg: String::new(),
             visual_alt: String::new(),
         }
@@ -786,6 +973,23 @@ mod tests {
         spec.visual_svg = "<svg viewBox=\"0 0 600 360\"><text>graph</text></svg>".to_owned();
         assert!(spec.validate().is_ok());
         spec.visual_svg = "<svg viewBox=\"0 0 600 360\"><script>alert(1)</script></svg>".to_owned();
+        assert!(spec.validate().is_err());
+        spec.visual_svg.clear();
+        spec.visual = Some(QuestionVisual {
+            kind: VisualKind::FunctionPlot,
+            alt: "A rising line.".to_owned(),
+            x_range: Some([0.0, 5.0]),
+            y_range: Some([0.0, 10.0]),
+            series: vec![VisualSeries {
+                expression: "2*x".to_owned(),
+                label: "y = 2x".to_owned(),
+            }],
+            ..QuestionVisual::default()
+        });
+        assert!(spec.validate().is_ok());
+        if let Some(visual) = &mut spec.visual {
+            visual.series[0].expression = "2*x^".to_owned();
+        }
         assert!(spec.validate().is_err());
     }
 

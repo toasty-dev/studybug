@@ -1,9 +1,10 @@
 use crate::graph::SubjectGraph;
-use crate::model::{LessonState, StepStatus};
+use crate::model::{LessonState, QuestionSpec, QuestionVisual, StepStatus, VisualKind};
 use crate::text::PushFormat;
 use anyhow::{Context, Result};
 use image::DynamicImage;
 use resvg::usvg;
+use std::str::FromStr;
 use std::sync::LazyLock;
 
 const BG: &str = "#ffffff";
@@ -18,6 +19,399 @@ const TEAL: &str = "#006b5c";
 const SUCCESS: &str = "#1b6e32";
 const WARNING: &str = "#8a5a00";
 const ERROR: &str = "#a11d1d";
+
+const CHART_COLORS: [&str; 6] = [
+    "#1f4e79", "#a11d1d", "#1b6e32", "#8a5a00", "#5b2a86", "#006b5c",
+];
+
+pub fn question_visual_svg(question: &QuestionSpec) -> Result<Option<String>> {
+    if let Some(visual) = &question.visual {
+        return structured_visual_svg(visual).map(Some);
+    }
+    if question.visual_svg.trim().is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(question.visual_svg.clone()))
+    }
+}
+
+fn structured_visual_svg(visual: &QuestionVisual) -> Result<String> {
+    visual.validate()?;
+    match visual.kind {
+        VisualKind::FunctionPlot => function_plot_svg(visual),
+        VisualKind::NumberLine => number_line_svg(visual),
+        VisualKind::Vectors => Ok(vectors_svg(visual)),
+        VisualKind::Bars => Ok(bars_svg(visual)),
+    }
+}
+
+fn chart_header(width: u32, height: u32, title: &str) -> String {
+    let mut out = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+    <path d="M 0 0 L 10 5 L 0 10 z" fill="{TEXT}"/>
+  </marker>
+  <style>
+    .chart-title {{ fill: {TEXT}; font-family: "DejaVu Sans", sans-serif; font-size: 21px; font-weight: 700; }}
+    .axis {{ stroke: {TEXT}; stroke-width: 1.5; }}
+    .grid {{ stroke: #d8d8d8; stroke-width: 1; }}
+    .tick {{ fill: {MUTED}; font-family: "DejaVu Sans", sans-serif; font-size: 12px; }}
+    .label {{ fill: {TEXT}; font-family: "DejaVu Sans", sans-serif; font-size: 13px; }}
+    .small {{ fill: {TEXT}; font-family: "DejaVu Sans", sans-serif; font-size: 11px; }}
+  </style>
+</defs>
+<rect width="100%" height="100%" fill="#ffffff"/>
+"##
+    );
+    if !title.is_empty() {
+        out.push_format(format_args!(
+            "<text x=\"32\" y=\"36\" class=\"chart-title\">{}</text>\n",
+            escape(title)
+        ));
+    }
+    out
+}
+
+fn function_plot_svg(visual: &QuestionVisual) -> Result<String> {
+    let [x0, x1] = visual.x_range.context("function plot needs x_range")?;
+    let [y0, y1] = visual.y_range.context("function plot needs y_range")?;
+    let (left, right, top, bottom) = (76.0, 604.0, 72.0, 344.0);
+    let mut out = chart_header(640, 400, &visual.title);
+    draw_grid(
+        &mut out,
+        GridRange {
+            x_min: x0,
+            x_max: x1,
+            y_min: y0,
+            y_max: y1,
+        },
+        PlotArea {
+            left,
+            right,
+            top,
+            bottom,
+        },
+        true,
+        true,
+    );
+    for (index, series) in visual.series.iter().enumerate() {
+        let expression =
+            meval::Expr::from_str(&series.expression).context("parsing a plot expression")?;
+        let function = expression.bind("x").context("binding plot variable x")?;
+        let color = CHART_COLORS[index % CHART_COLORS.len()];
+        let mut path = String::new();
+        let mut pen = false;
+        for step in 0..=480 {
+            let fraction = f64::from(step) / 480.0;
+            let x = x0 + (x1 - x0) * fraction;
+            let y = function(x);
+            if y.is_finite() && y >= y0 && y <= y1 {
+                let px = scale(x, x0, x1, left, right);
+                let py = scale(y, y1, y0, top, bottom);
+                if pen {
+                    path.push_format(format_args!(" L {px:.2} {py:.2}"));
+                } else {
+                    path.push_format(format_args!("M {px:.2} {py:.2}"));
+                    pen = true;
+                }
+            } else {
+                pen = false;
+            }
+        }
+        if !path.is_empty() {
+            out.push_format(format_args!(
+                "<path d=\"{path}\" fill=\"none\" stroke=\"{color}\" stroke-width=\"2.6\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>\n"
+            ));
+        }
+        if !series.label.is_empty() {
+            let legend_y = 58.0 + index as f64 * 17.0;
+            out.push_format(format_args!(
+                "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{color}\" stroke-width=\"2.6\"/>\n<text x=\"{}\" y=\"{}\" class=\"small\">{}</text>\n",
+                right - 154.0,
+                legend_y - 4.0,
+                right - 138.0,
+                legend_y - 4.0,
+                right - 132.0,
+                legend_y,
+                escape(&series.label)
+            ));
+        }
+    }
+    for marker in &visual.markers {
+        let Some(y) = marker.y else {
+            continue;
+        };
+        let px = scale(marker.x, x0, x1, left, right);
+        let py = scale(y, y1, y0, top, bottom);
+        out.push_format(format_args!(
+            "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"4.5\" fill=\"{TEXT}\"/>\n"
+        ));
+        if !marker.label.is_empty() {
+            out.push_format(format_args!(
+                "<text x=\"{:.2}\" y=\"{:.2}\" class=\"small\">{}</text>\n",
+                px + 8.0,
+                py - 8.0,
+                escape(&marker.label)
+            ));
+        }
+    }
+    out.push_str("</svg>");
+    Ok(out)
+}
+
+fn number_line_svg(visual: &QuestionVisual) -> Result<String> {
+    let min = visual.min.context("number line needs min")?;
+    let max = visual.max.context("number line needs max")?;
+    let (left, right, axis_y) = (72.0, 568.0, 136.0);
+    let mut out = chart_header(640, 240, &visual.title);
+    out.push_format(format_args!(
+        "<line x1=\"{left}\" y1=\"{axis_y}\" x2=\"{right}\" y2=\"{axis_y}\" class=\"axis\"/>\n"
+    ));
+    for tick in 0..=5 {
+        let value = min + (max - min) * f64::from(tick) / 5.0;
+        let x = scale(value, min, max, left, right);
+        out.push_format(format_args!(
+            "<line x1=\"{x:.2}\" y1=\"{:.2}\" x2=\"{x:.2}\" y2=\"{:.2}\" class=\"axis\"/>\n<text x=\"{x:.2}\" y=\"{:.2}\" text-anchor=\"middle\" class=\"tick\">{}</text>\n",
+            axis_y - 6.0,
+            axis_y + 8.0,
+            axis_y + 25.0,
+            format_number(value)
+        ));
+    }
+    for (index, marker) in visual.markers.iter().enumerate() {
+        let x = scale(marker.x, min, max, left, right);
+        out.push_format(format_args!(
+            "<circle cx=\"{x:.2}\" cy=\"{axis_y}\" r=\"5\" fill=\"{TEXT}\"/>\n"
+        ));
+        if !marker.label.is_empty() {
+            let label_y = if index % 2 == 0 {
+                axis_y - 18.0
+            } else {
+                axis_y + 46.0
+            };
+            out.push_format(format_args!(
+                "<text x=\"{x:.2}\" y=\"{label_y:.2}\" text-anchor=\"middle\" class=\"label\">{}</text>\n",
+                escape(&marker.label)
+            ));
+        }
+    }
+    out.push_str("</svg>");
+    Ok(out)
+}
+
+fn vectors_svg(visual: &QuestionVisual) -> String {
+    let extent = visual
+        .vectors
+        .iter()
+        .flat_map(|vector| [vector.dx.abs(), vector.dy.abs()])
+        .fold(1.0_f64, f64::max)
+        * 1.25;
+    let x_range = visual.x_range.unwrap_or([-extent, extent]);
+    let y_range = visual.y_range.unwrap_or([-extent, extent]);
+    let (left, right, top, bottom) = (76.0, 604.0, 72.0, 344.0);
+    let mut out = chart_header(640, 400, &visual.title);
+    draw_grid(
+        &mut out,
+        GridRange {
+            x_min: x_range[0],
+            x_max: x_range[1],
+            y_min: y_range[0],
+            y_max: y_range[1],
+        },
+        PlotArea {
+            left,
+            right,
+            top,
+            bottom,
+        },
+        true,
+        true,
+    );
+    let origin_x = scale(0.0, x_range[0], x_range[1], left, right);
+    let origin_y = scale(0.0, y_range[0], y_range[1], top, bottom);
+    for (index, vector) in visual.vectors.iter().enumerate() {
+        let end_x = scale(vector.dx, x_range[0], x_range[1], left, right);
+        let end_y = scale(vector.dy, y_range[0], y_range[1], top, bottom);
+        let color = CHART_COLORS[index % CHART_COLORS.len()];
+        out.push_format(format_args!(
+            "<line x1=\"{origin_x:.2}\" y1=\"{origin_y:.2}\" x2=\"{end_x:.2}\" y2=\"{end_y:.2}\" stroke=\"{color}\" stroke-width=\"2.8\" marker-end=\"url(#arrow)\"/>\n"
+        ));
+        if !vector.label.is_empty() {
+            out.push_format(format_args!(
+                "<text x=\"{:.2}\" y=\"{:.2}\" class=\"label\">{}</text>\n",
+                end_x + 8.0,
+                end_y - 8.0,
+                escape(&vector.label)
+            ));
+        }
+    }
+    out.push_str("</svg>");
+    out
+}
+
+fn bars_svg(visual: &QuestionVisual) -> String {
+    let max_value = visual
+        .bars
+        .iter()
+        .map(|bar| bar.value)
+        .fold(0.0_f64, f64::max)
+        .max(1.0);
+    let min_value = visual
+        .bars
+        .iter()
+        .map(|bar| bar.value)
+        .fold(0.0_f64, f64::min)
+        .min(0.0);
+    let top_value = if max_value > 0.0 {
+        max_value * 1.15
+    } else {
+        1.0
+    };
+    let bottom_value = if min_value < 0.0 {
+        min_value * 1.15
+    } else {
+        0.0
+    };
+    let (left, right, top, bottom) = (76.0, 604.0, 84.0, 318.0);
+    let mut out = chart_header(640, 360, &visual.title);
+    draw_grid(
+        &mut out,
+        GridRange {
+            x_min: -0.5,
+            x_max: visual.bars.len().max(1) as f64 - 0.5,
+            y_min: bottom_value,
+            y_max: top_value,
+        },
+        PlotArea {
+            left,
+            right,
+            top,
+            bottom,
+        },
+        false,
+        false,
+    );
+    let slot = (right - left) / visual.bars.len().max(1) as f64;
+    let width = (slot * 0.62).max(4.0);
+    for (index, bar) in visual.bars.iter().enumerate() {
+        let center = left + slot * (index as f64 + 0.5);
+        let x = center - width / 2.0;
+        let value_y = scale(bar.value, top_value, bottom_value, top, bottom);
+        let zero_y = scale(0.0, top_value, bottom_value, top, bottom);
+        let y = value_y.min(zero_y);
+        let height = (value_y - zero_y).abs().max(1.0);
+        let color = CHART_COLORS[index % CHART_COLORS.len()];
+        out.push_format(format_args!(
+            "<rect x=\"{x:.2}\" y=\"{y:.2}\" width=\"{width:.2}\" height=\"{height:.2}\" fill=\"{color}\"/>\n<text x=\"{center:.2}\" y=\"{:.2}\" text-anchor=\"middle\" class=\"small\">{}</text>\n<text x=\"{center:.2}\" y=\"{:.2}\" text-anchor=\"middle\" class=\"label\">{}</text>\n",
+            y - 6.0,
+            format_number(bar.value),
+            bottom + 22.0,
+            escape(&bar.label)
+        ));
+    }
+    out.push_str("</svg>");
+    out
+}
+
+#[derive(Clone, Copy)]
+struct GridRange {
+    x_min: f64,
+    x_max: f64,
+    y_min: f64,
+    y_max: f64,
+}
+
+#[derive(Clone, Copy)]
+struct PlotArea {
+    left: f64,
+    right: f64,
+    top: f64,
+    bottom: f64,
+}
+
+fn draw_grid(
+    out: &mut String,
+    range: GridRange,
+    area: PlotArea,
+    show_x_labels: bool,
+    show_y_axis: bool,
+) {
+    let GridRange {
+        x_min,
+        x_max,
+        y_min,
+        y_max,
+    } = range;
+    let PlotArea {
+        left,
+        right,
+        top,
+        bottom,
+    } = area;
+    for tick in 0..=5 {
+        let fraction = f64::from(tick) / 5.0;
+        let x = left + (right - left) * fraction;
+        let value = x_min + (x_max - x_min) * fraction;
+        out.push_format(format_args!(
+            "<line x1=\"{x:.2}\" y1=\"{top:.2}\" x2=\"{x:.2}\" y2=\"{bottom:.2}\" class=\"grid\"/>\n"
+        ));
+        if show_x_labels {
+            out.push_format(format_args!(
+                "<text x=\"{x:.2}\" y=\"{:.2}\" text-anchor=\"middle\" class=\"tick\">{}</text>\n",
+                bottom + 20.0,
+                format_number(value)
+            ));
+        }
+        let y = top + (bottom - top) * fraction;
+        let y_value = y_max - (y_max - y_min) * fraction;
+        out.push_format(format_args!(
+            "<line x1=\"{left:.2}\" y1=\"{y:.2}\" x2=\"{right:.2}\" y2=\"{y:.2}\" class=\"grid\"/>\n<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\" class=\"tick\">{}</text>\n",
+            left - 8.0,
+            y + 4.0,
+            format_number(y_value)
+        ));
+    }
+    let x_axis = if (y_min..=y_max).contains(&0.0) {
+        scale(0.0, y_max, y_min, top, bottom)
+    } else {
+        bottom
+    };
+    let y_axis = if (x_min..=x_max).contains(&0.0) {
+        scale(0.0, x_min, x_max, left, right)
+    } else {
+        left
+    };
+    out.push_format(format_args!(
+        "<line x1=\"{left:.2}\" y1=\"{x_axis:.2}\" x2=\"{right:.2}\" y2=\"{x_axis:.2}\" class=\"axis\"/>\n"
+    ));
+    if show_y_axis {
+        out.push_format(format_args!(
+            "<line x1=\"{y_axis:.2}\" y1=\"{top:.2}\" x2=\"{y_axis:.2}\" y2=\"{bottom:.2}\" class=\"axis\"/>\n"
+        ));
+    }
+}
+
+fn scale(value: f64, from_min: f64, from_max: f64, to_min: f64, to_max: f64) -> f64 {
+    let span = from_max - from_min;
+    let fraction = if span.abs() < f64::EPSILON {
+        0.0
+    } else {
+        (value - from_min) / span
+    };
+    to_min + (to_max - to_min) * fraction
+}
+
+fn format_number(value: f64) -> String {
+    if value.abs() < 1e-9 {
+        return "0".to_owned();
+    }
+    if (value - value.round()).abs() < 1e-9 {
+        return format!("{value:.0}");
+    }
+    let text = format!("{value:.3}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
 
 /// Render the current lesson plan as a vertical flow chart.
 pub fn lesson_flow_svg(lesson: &LessonState) -> String {
@@ -477,6 +871,7 @@ mod tests {
             concept: concept.to_owned(),
             hints: Vec::new(),
             difficulty: 1,
+            visual: None,
             visual_svg: String::new(),
             visual_alt: String::new(),
         }
@@ -514,6 +909,71 @@ mod tests {
         let image = rasterize(&svg).expect("rasterized lesson map");
         assert!(image.width() > 100);
         assert!(image.height() > 100);
+    }
+
+    #[test]
+    fn structured_visuals_render_white_charts() {
+        let plot = QuestionVisual {
+            kind: VisualKind::FunctionPlot,
+            alt: "A parabola".to_owned(),
+            x_range: Some([-2.0, 2.0]),
+            y_range: Some([0.0, 4.0]),
+            series: vec![crate::model::VisualSeries {
+                expression: "x^2".to_owned(),
+                label: "y = x^2".to_owned(),
+            }],
+            markers: vec![crate::model::VisualMarker {
+                x: 1.0,
+                y: Some(1.0),
+                label: "(1, 1)".to_owned(),
+            }],
+            ..QuestionVisual::default()
+        };
+        let svg = structured_visual_svg(&plot).unwrap();
+        assert!(svg.contains("#ffffff"));
+        assert!(svg.contains("<path"));
+        eprintln!("{svg}");
+        assert!(rasterize(&svg).is_ok());
+
+        let line = QuestionVisual {
+            kind: VisualKind::NumberLine,
+            min: Some(0.0),
+            max: Some(10.0),
+            markers: vec![crate::model::VisualMarker {
+                x: 3.0,
+                y: None,
+                label: "3".to_owned(),
+            }],
+            ..QuestionVisual::default()
+        };
+        let svg = structured_visual_svg(&line).unwrap();
+        assert!(svg.contains('3'));
+        assert!(rasterize(&svg).is_ok());
+
+        let vectors = QuestionVisual {
+            kind: VisualKind::Vectors,
+            vectors: vec![crate::model::VisualVector {
+                dx: 2.0,
+                dy: 3.0,
+                label: "v".to_owned(),
+            }],
+            ..QuestionVisual::default()
+        };
+        let svg = structured_visual_svg(&vectors).unwrap();
+        assert!(svg.contains("arrow"));
+        assert!(rasterize(&svg).is_ok());
+
+        let bars = QuestionVisual {
+            kind: VisualKind::Bars,
+            bars: vec![crate::model::VisualBar {
+                label: "A".to_owned(),
+                value: 4.0,
+            }],
+            ..QuestionVisual::default()
+        };
+        let svg = structured_visual_svg(&bars).unwrap();
+        assert!(svg.contains("<rect"));
+        assert!(rasterize(&svg).is_ok());
     }
 
     #[test]

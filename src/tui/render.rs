@@ -843,7 +843,7 @@ impl App {
         width: u16,
         area_height: u16,
     ) -> u16 {
-        if question.visual_svg.trim().is_empty() {
+        if !question.has_visual() {
             return 0;
         }
         if self.image_picker.is_some() {
@@ -878,8 +878,18 @@ impl App {
         if inner.width < 4 || inner.height == 0 {
             return;
         }
+        let svg = match visuals::question_visual_svg(question) {
+            Ok(Some(svg)) => svg,
+            Ok(None) => return,
+            Err(error) => {
+                self.question_visual_cache = None;
+                self.question_visual_error = Some(format!("{error:#}"));
+                self.render_question_visual_fallback(frame, inner, question);
+                return;
+            }
+        };
         if let Some(picker) = self.image_picker.clone() {
-            let prepared = visuals::whiteboard_svg(&question.visual_svg);
+            let prepared = visuals::whiteboard_svg(&svg);
             let key = hash_text(&prepared);
             if self
                 .question_visual_cache
@@ -904,10 +914,19 @@ impl App {
                 return;
             }
         }
+        self.render_question_visual_fallback(frame, inner, question);
+    }
+
+    fn render_question_visual_fallback(
+        &self,
+        frame: &mut Frame,
+        area: Rect,
+        question: &crate::model::QuestionSpec,
+    ) {
         let text = if let Some(error) = &self.question_visual_error {
             format!("The diagram could not be rendered.\n{error}")
-        } else if !question.visual_alt.trim().is_empty() {
-            question.visual_alt.clone()
+        } else if !question.visual_alt().trim().is_empty() {
+            question.visual_alt().to_owned()
         } else {
             "This question has a diagram, but this terminal cannot display images.".to_owned()
         };
@@ -917,7 +936,7 @@ impl App {
                     .fg(theme::DIAGRAM_TEXT)
                     .bg(theme::DIAGRAM_BG),
             ),
-            inner,
+            area,
         );
     }
 

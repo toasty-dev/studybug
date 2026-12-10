@@ -186,7 +186,7 @@ Files are written with a temp-file-and-rename so an interrupted session does not
 
 - **Study** has a left file tree of subjects and lessons plus the current session history. Click **Delete** in the tree header or press `Delete` to remove the selected lesson or subject after confirmation. Below it, the active lesson's answers appear as you work. The goal box accepts dropped files; **Attach files** opens the picker. The model chooses the subject unless you set an override.
 - **Plan map** appears as a reading step before teaching, so the dependency path is visible before the first prediction.
-- Graph and diagram questions include a model-drawn SVG setup in a **Diagram** panel. Click the panel for a larger preview; `Esc` or **Close** returns. Diagrams use a white page with dark text, are rasterized before display, and fall back to the model's text description when images are unavailable. The Map diagrams use the same white-page style and can also be clicked to preview.
+- Graph and diagram questions get a **Diagram** panel. Standard graphs use a compact structured spec and a local renderer: function plots, number lines, vector diagrams, and bar charts. This keeps the model output small and the styling consistent. Free-form diagrams fall back to model-authored SVG. Click the panel for a larger preview; `Esc` or **Close** returns. Diagrams use a white page with dark text, are rasterized before display, and fall back to the text description when images are unavailable. The Map diagrams use the same white-page style and can also be clicked to preview.
 - The **How did you get there?** box grows with the text you type, up to twelve lines, so you can read your reasoning before submitting.
 - **Library** is the subject and lesson tree with a Markdown preview.
 - **Review** lists every saved session with accuracy, confidence history, concepts, and next goals.
@@ -214,7 +214,7 @@ Every model reply must be JSON; StudyBug validates four distinct options and one
 ## Design limits
 
 - No streaming yet; long calls show a spinner and status line.
-- Diagrams are generated as SVG, rasterized with `resvg`, and sent through the terminal image protocol. Generated Map diagrams use a white page with dark text; model question SVGs are wrapped to a white page and dark text as well. Halfblocks-only terminals use the text or description fallback instead. Question SVGs are validated as self-contained graphics before rendering.
+- Diagrams are generated as SVG, rasterized with `resvg`, and sent through the terminal image protocol. Standard question graphs are rendered from structured data locally (function plots, number lines, vectors, bars); free-form diagrams use model-authored SVG as a fallback. Generated Map diagrams use a white page with dark text; question diagrams are forced to a white page and dark text. Halfblocks-only terminals use the text or description fallback instead. Question SVGs are validated as self-contained graphics before rendering.
 - Anthropic reasoning/thinking blocks are ignored in responses. Thinking is disabled by default so JSON output is not starved; set `thinking = true` only if you have tested the provider's behaviour.
 - One active provider per session. Additional providers are kept in the config file and can be loaded from the chips in Settings.
 - The terminal interface needs a real interactive terminal; mouse capture and alternate screen are enabled.
@@ -225,7 +225,7 @@ Every model reply must be JSON; StudyBug validates four distinct options and one
 
 ## Testing
 
-The suite covers config and secret permissions, storage and atomic writes, multiple attachments, import formats (PPTX, XLSX, ODT, EPUB, RTF, notebooks, text), Unicode-safe slugs, white-page SVG generation and rasterization, safety validation for question SVGs, content-based lesson titles, lesson and subject deletion, growing thinking input, question diagram fallback and click preview, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, automatic subject choice, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and HTTP round trips through OpenAI-compatible and Anthropic-compatible mocks. 68 library tests and 2 HTTP integration tests pass.
+The suite covers config and secret permissions, storage and atomic writes, multiple attachments, import formats (PPTX, XLSX, ODT, EPUB, RTF, notebooks, text), Unicode-safe slugs, white-page SVG generation and rasterization, structured function/number-line/vector/bar diagram rendering, safety validation for question SVGs, content-based lesson titles, lesson and subject deletion, growing thinking input, question diagram fallback and click preview, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, automatic subject choice, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and HTTP round trips through OpenAI-compatible and Anthropic-compatible mocks. 70 library tests and 2 HTTP integration tests pass.
 
 A separate ignored test exercises a live provider and a real PrismSearch MCP server through measure, research, plan, practice, repair, feedback, follow-up, and learner-model generation:
 

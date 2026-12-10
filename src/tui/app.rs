@@ -1470,15 +1470,20 @@ impl App {
         let Some(question) = self.view.as_ref().and_then(|view| view.question.as_ref()) else {
             return;
         };
-        if question.visual_svg.trim().is_empty() {
-            return;
-        }
+        let svg = match crate::visuals::question_visual_svg(question) {
+            Ok(Some(svg)) => svg,
+            Ok(None) => return,
+            Err(error) => {
+                self.toast(format!("Could not build the diagram: {error:#}"));
+                return;
+            }
+        };
         self.diagram_preview_cache = None;
         self.diagram_preview_error = None;
         self.diagram_preview = Some(DiagramPreview {
             title: "Question diagram".to_owned(),
-            svg: question.visual_svg.clone(),
-            alt: question.visual_alt.clone(),
+            svg,
+            alt: question.visual_alt().to_owned(),
         });
     }
 

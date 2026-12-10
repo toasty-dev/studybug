@@ -147,7 +147,7 @@ mod tests {
     use crate::graph::{SubjectGraph, SubjectNode};
     use crate::model::{
         Concept, Importance, LessonPlan, LessonSummary, MeasurePlan, Phase, QuestionSpec,
-        ResearchBrief, SubjectProgress,
+        QuestionVisual, ResearchBrief, SubjectProgress, VisualKind, VisualSeries,
     };
     use crate::session::SessionView;
     use async_trait::async_trait;
@@ -206,6 +206,7 @@ mod tests {
             concept: "vectors".to_owned(),
             hints: Vec::new(),
             difficulty: 1,
+            visual: None,
             visual_svg: String::new(),
             visual_alt: String::new(),
         }
@@ -428,6 +429,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn structured_visual_questions_use_the_local_renderer() {
+        let (mut app, _dir) = fixture();
+        app.tab = Tab::Study;
+        let mut question = sample_question("Which graph shows the motion?");
+        question.visual = Some(QuestionVisual {
+            kind: VisualKind::FunctionPlot,
+            alt: "A straight line rising from the origin.".to_owned(),
+            x_range: Some([0.0, 5.0]),
+            y_range: Some([0.0, 20.0]),
+            series: vec![VisualSeries {
+                expression: "4*x".to_owned(),
+                label: "v = 4t".to_owned(),
+            }],
+            ..QuestionVisual::default()
+        });
+        app.view = Some(question_view(question));
+        let text = screen(&mut app, 120, 40);
+        assert!(text.contains("Diagram"));
+        assert!(text.contains("straight line rising"));
+    }
+
+    #[tokio::test]
     async fn thinking_box_grows_with_its_text() {
         let (mut app, _dir) = fixture();
         app.tab = Tab::Study;
@@ -497,6 +520,7 @@ mod tests {
                 concept: "foundations".to_owned(),
                 hints: vec!["hint one".to_owned()],
                 difficulty: 1,
+                visual: None,
                 visual_svg: String::new(),
                 visual_alt: String::new(),
             }),

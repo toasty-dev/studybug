@@ -1450,6 +1450,7 @@ mod tests {
             concept: concept.to_owned(),
             hints: vec!["Look at the invariant.".to_owned()],
             difficulty: 1,
+            visual: None,
             visual_svg: String::new(),
             visual_alt: String::new(),
         }
