@@ -20,6 +20,7 @@ api_key_env = "DEEPSEEK_API_KEY"
 # model = "deepseek-v4.1-flash"
 # api_key_file = "/home/you/opencode-go-key"
 # thinking = false
+# effort = "auto" # auto, low, medium, high, xhigh, max
 
 # Local OpenAI-compatible servers work the same way.
 # [providers.ollama]
@@ -55,3 +56,13 @@ api_key_env = "DEEPSEEK_API_KEY"
 #
 # [mcp.env]
 # SEARCH_API_KEY = "${SEARCH_API_KEY}"
+
+# Optional hold-space dictation. Install Phonon once with:
+#   pip install fermion-research
+# The first transcription downloads the selected model. The command template
+# receives {audio} and {model}; use a different local STT command here if you
+# prefer another engine.
+[dictation]
+enabled = false
+model = "phonon-2"
+command = "fermion transcribe {model} {audio}"

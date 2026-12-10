@@ -57,11 +57,12 @@ base_url = "https://opencode.ai/inference/go/anthropic"
 model = "deepseek-v4.1-flash"
 api_key_file = "/home/you/opencode-go-key"
 thinking = false
+effort = "auto"
 ```
 
 `kind` is `openai` (the default) or `anthropic`. `api_key_env` names an environment variable. `api_key_file` reads the first non-empty line of a file, so a file containing multiple keys uses the first. The key can also be entered once in Settings; it is written to `secrets.toml` with owner-only permissions. Precedence: `STUDYBUG_API_KEY`, then `api_key_env`, then `api_key_file`, then the stored secret.
 
-`thinking = false` sends `{"type":"disabled"}` to Anthropic-style endpoints. This is the default and prevents a reasoning model from spending its whole output budget before producing the requested JSON. Set `thinking = true` to let the provider use its default reasoning behaviour.
+`thinking = false` sends `{"type":"disabled"}` to Anthropic-style endpoints. This is the default and prevents a reasoning model from spending its whole output budget before producing the requested JSON. Set `thinking = true` to let the provider use its default reasoning behaviour. `effort` is optional: `auto`, `low`, `medium`, `high`, `xhigh`, or `max`. It is sent as `reasoning_effort` for OpenAI-compatible providers and `output_config.effort` for Anthropic-compatible providers; set it to `auto` when a gateway does not support the field.
 
 Environment overrides for quick experiments: `STUDYBUG_BASE_URL`, `STUDYBUG_MODEL`, `STUDYBUG_API_KEY`, and `STUDYBUG_CONFIG_DIR`.
 
@@ -142,6 +143,34 @@ SEARCH_API_KEY = "${SEARCH_API_KEY}"
 
 MCP servers are commands you configure. Only add servers you trust, and use environment expansion rather than putting secrets in the file.
 
+## Slash commands
+
+Type a command in the goal box and press Enter, or click **Start lesson**. Commands change the active provider settings and do not start a lesson.
+
+```text
+/model <id>       change the active provider model
+/provider <name>  switch to another configured provider
+/effort <level>   auto, low, medium, high, xhigh, max
+/dictation on     enable hold-space dictation
+/dictation off    disable dictation
+/dictation model <id>
+/dictation command <shell command with {audio} and optional {model}>
+/status           show provider, model, effort, and dictation
+/help             show the command list
+```
+
+For OpenCode, examples include `deepseek-v4.1-flash`, `deepseek-v4-pro`, and `hy4-flash-free`; the model field accepts whatever model id your subscription exposes.
+
+## Dictation
+
+Dictation is optional and local. Install Phonon once:
+
+```sh
+pip install fermion-research
+```
+
+Enable it with `/dictation on` or in Settings. Hold Space for one second while the goal or thinking box is focused. StudyBug records through the default microphone and sends the audio to `fermion transcribe phonon-2 <file>`. Press Space again to stop; the transcript is inserted into the focused box. The first transcription downloads the Phonon model. Change the model with `/dictation model phonon-2.5-en`, or replace the command with another local STT engine using the `{audio}` and `{model}` placeholders.
+
 ## Starting a lesson
 
 The intake form asks for one thing: the goal. Drop lesson files into the goal box, use **Attach files**, or pass paths on the command line. The model chooses the broad base subject from the goal and attachments, such as Physics for an AP Physics lesson or Coding for Python, reusing an existing base subject when it fits. You do not manage folders.
@@ -184,7 +213,7 @@ Files are written with a temp-file-and-rename so an interrupted session does not
 
 ## Using the interface
 
-- **Study** has a left file tree of subjects and lessons plus the current session history. Click **Delete** in the tree header or press `Delete` to remove the selected lesson or subject after confirmation. Below it, the active lesson's answers appear as you work. The goal box accepts dropped files; **Attach files** opens the picker. The model chooses the subject unless you set an override.
+- **Study** has a left file tree of subjects and lessons plus the current session history. Click **Delete** in the tree header or press `Delete` to remove the selected lesson or subject after confirmation. A small StudyBug mascot sits above the session history and changes pose with the session. Below it, the active lesson's answers appear as you work. The goal box accepts dropped files; **Attach files** opens the picker. The model chooses the subject unless you set an override.
 - **Plan map** appears as a reading step before teaching, so the dependency path is visible before the first prediction.
 - Graph and diagram questions get a **Diagram** panel. Standard graphs use a compact structured spec and a local renderer: function plots, number lines, vector diagrams, and bar charts. This keeps the model output small and the styling consistent. Free-form diagrams fall back to model-authored SVG. Click the panel for a larger preview; `Esc` or **Close** returns. Diagrams use a white page with dark text, are rasterized before display, and fall back to the text description when images are unavailable. The Map diagrams use the same white-page style and can also be clicked to preview.
 - The **How did you get there?** box grows with the text you type, up to twelve lines, so you can read your reasoning before submitting.
@@ -192,9 +221,9 @@ Files are written with a temp-file-and-rename so an interrupted session does not
 - **Library** is the subject and lesson tree with a Markdown preview.
 - **Review** lists every saved session with accuracy, confidence history, concepts, and next goals.
 - **Map** shows mastery per subject, explicit links, shared concepts, and the latest concept map. The **Lesson flow** and **Subject graph** diagrams are generated as SVG and displayed with Kitty, iTerm2, or Sixel graphics; other terminals get an ASCII fallback.
-- **Settings** edits the active provider, workspace, API key, MCP servers, and API style, and shows the learner model.
+- **Settings** edits the active provider, workspace, API key, effort, dictation toggle, MCP servers, and API style, and shows the learner model.
 - Mouse: click tabs, options, buttons, tree rows, and the confidence bar; drag the confidence bar; scroll the panels. Drop files anywhere on the Study intake.
-- Keyboard: numbers select an option, `Enter` submits or continues, `Delete` removes the selected Study or Library item, `Esc` closes the diagram preview, `Tab` moves between fields, `Ctrl+S` saves Settings, `Ctrl+Q` quits.
+- Keyboard: numbers select an option, `Enter` submits or continues, `Delete` removes the selected Study or Library item, `Esc` closes the diagram preview, hold `Space` for one second to start dictation, `Tab` moves between fields, `Ctrl+S` saves Settings, `Ctrl+Q` quits.
 - Set `STUDYBUG_NO_IMAGES=1` to force the ASCII diagram fallback.
 
 The confidence slider is deliberately part of every measured question. StudyBug uses confidence and thinking to decide when to probe, when to repair, when to give a hint, and when a correct answer is still too fragile to build on.
@@ -217,7 +246,8 @@ Every model reply must be JSON; StudyBug validates four distinct options and one
 - No streaming yet; long calls show a spinner and status line.
 - Diagrams are generated as SVG, rasterized with `resvg`, and sent through the terminal image protocol. Standard question graphs are rendered from structured data locally (function plots, number lines, vectors, bars); free-form diagrams use model-authored SVG as a fallback. Generated Map diagrams use a white page with dark text; question diagrams are forced to a white page and dark text. Halfblocks-only terminals use the text or description fallback instead. Question SVGs are validated as self-contained graphics before rendering.
 - Anthropic reasoning/thinking blocks are ignored in responses. Thinking is disabled by default so JSON output is not starved; set `thinking = true` only if you have tested the provider's behaviour.
-- One active provider per session. Additional providers are kept in the config file and can be loaded from the chips in Settings.
+- One active provider per session. Additional providers are kept in the config file and can be loaded from the chips in Settings. `/model`, `/provider`, and `/effort` update the saved config and rebuild the tutor for the next lesson.
+- Dictation requires the external Phonon package, a microphone, and a model download on first use. The model is not committed to the repository; it stays local. Audio is written to a temporary WAV and sent only to the configured local command.
 - The terminal interface needs a real interactive terminal; mouse capture and alternate screen are enabled.
 - Import extracts text, not images or slide layouts. PDF uses `pdftotext`; Office, OpenDocument, and EPUB containers use `unzip`; legacy Office files use optional converters; images use optional OCR. A scanned PDF with no text layer is rejected rather than OCR'd.
 - Research quality depends on the configured model and web tools. Without a tool, URLs are left unverified.
@@ -226,7 +256,7 @@ Every model reply must be JSON; StudyBug validates four distinct options and one
 
 ## Testing
 
-The suite covers config and secret permissions, storage and atomic writes, multiple attachments, import formats (PPTX, XLSX, ODT, EPUB, RTF, notebooks, text), Unicode-safe slugs, white-page SVG generation and rasterization, structured function/number-line/vector/bar diagram rendering, thousandth normalization for decimal answer choices, safety validation for question SVGs, content-based lesson titles, lesson and subject deletion, growing thinking input, question diagram fallback and click preview, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, automatic subject choice, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and HTTP round trips through OpenAI-compatible and Anthropic-compatible mocks. 71 library tests and 2 HTTP integration tests pass.
+The suite covers config and secret permissions, provider model/effort switching, slash commands, storage and atomic writes, multiple attachments, import formats (PPTX, XLSX, ODT, EPUB, RTF, notebooks, text), Unicode-safe slugs, white-page SVG generation and rasterization, structured function/number-line/vector/bar diagram rendering, thousandth normalization for decimal answer choices, safety validation for question SVGs, content-based lesson titles, lesson and subject deletion, growing thinking input, question diagram fallback and click preview, mascot poses, local dictation resampling and configurable transcription commands, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, automatic subject choice, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and HTTP round trips through OpenAI-compatible and Anthropic-compatible mocks. 75 library tests and 2 HTTP integration tests pass.
 
 A separate ignored test exercises a live provider and a real PrismSearch MCP server through measure, research, plan, practice, repair, feedback, follow-up, and learner-model generation:
 

@@ -30,6 +30,7 @@ async fn live_measure_and_research_use_the_model_and_mcp() {
         model,
         api_key: Some(key),
         thinking: false,
+        effort: String::new(),
         headers: std::collections::BTreeMap::default(),
     };
     let client = Arc::new(LlmClient::new(provider).unwrap());

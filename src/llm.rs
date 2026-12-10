@@ -113,6 +113,9 @@ impl LlmClient {
             "max_tokens": max_tokens,
             "stream": false,
         });
+        if !self.provider.effort.trim().is_empty() && self.provider.effort != "auto" {
+            body["reasoning_effort"] = json!(self.provider.effort);
+        }
         if !tools.is_empty() {
             let tool_values: Vec<Value> = tools
                 .iter()
@@ -161,6 +164,9 @@ impl LlmClient {
         );
         if !self.provider.thinking {
             body["thinking"] = json!({"type": "disabled"});
+        }
+        if !self.provider.effort.trim().is_empty() && self.provider.effort != "auto" {
+            body["output_config"] = json!({"effort": self.provider.effort});
         }
         let mut request = self.http.post(&self.endpoint).json(&body);
         if let Some(key) = self

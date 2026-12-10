@@ -85,6 +85,7 @@ async fn anthropic_measure_round_trips_over_http() {
         model: "test-model".to_owned(),
         api_key: Some("test-key".to_owned()),
         thinking: false,
+        effort: String::new(),
         headers: BTreeMap::new(),
     };
     let client = Arc::new(LlmClient::new(provider).unwrap());
@@ -132,6 +133,7 @@ async fn llm_tutor_measure_round_trips_over_http() {
         model: "test-model".to_owned(),
         api_key: Some("test-key".to_owned()),
         thinking: false,
+        effort: String::new(),
         headers: BTreeMap::new(),
     };
     let client = Arc::new(LlmClient::new(provider).unwrap());

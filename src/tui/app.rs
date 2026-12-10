@@ -57,22 +57,26 @@ pub(super) enum SettingsField {
     Kind,
     BaseUrl,
     Model,
+    Effort,
     KeyEnv,
     KeyFile,
     ApiKey,
+    Dictation,
     Mcp,
 }
 
 impl SettingsField {
-    pub(super) const ALL: [SettingsField; 9] = [
+    pub(super) const ALL: [SettingsField; 11] = [
         SettingsField::Workspace,
         SettingsField::Provider,
         SettingsField::Kind,
         SettingsField::BaseUrl,
         SettingsField::Model,
+        SettingsField::Effort,
         SettingsField::KeyEnv,
         SettingsField::KeyFile,
         SettingsField::ApiKey,
+        SettingsField::Dictation,
         SettingsField::Mcp,
     ];
 }
@@ -106,6 +110,7 @@ pub(super) enum Action {
     OpenMapDiagram,
     OpenQuestionDiagram,
     CloseDiagramPreview,
+    CloseCommandHelp,
     CancelModal,
     NewLesson,
     MorePractice,
@@ -182,9 +187,11 @@ pub(super) struct SettingsForm {
     pub kind: TextInput,
     pub base_url: TextInput,
     pub model: TextInput,
+    pub effort: TextInput,
     pub key_env: TextInput,
     pub key_file: TextInput,
     pub api_key: TextInput,
+    pub dictation: TextInput,
     pub mcp: TextInput,
 }
 
@@ -204,10 +211,18 @@ impl SettingsForm {
         base_url.set_text(&active.base_url);
         let mut model = TextInput::single("model name");
         model.set_text(&active.model);
+        let mut effort = TextInput::single("auto, low, medium, high, xhigh, max");
+        effort.set_text(&active.effort);
         let mut key_env = TextInput::single("API_KEY_ENV");
         key_env.set_text(&active.api_key_env);
         let mut key_file = TextInput::single("path to a key file (optional)");
         key_file.set_text(&active.api_key_file);
+        let mut dictation = TextInput::single("on or off");
+        dictation.set_text(if config.dictation.enabled {
+            "on"
+        } else {
+            "off"
+        });
         let mut mcp = TextInput::multiline("[]");
         mcp.set_text(&config.mcp_json().unwrap_or_else(|_| "[]".to_owned()));
         Self {
@@ -216,9 +231,11 @@ impl SettingsForm {
             kind,
             base_url,
             model,
+            effort,
             key_env,
             key_file,
             api_key: TextInput::masked("stored locally"),
+            dictation,
             mcp,
         }
     }
@@ -230,9 +247,11 @@ impl SettingsForm {
             SettingsField::Kind => &mut self.kind,
             SettingsField::BaseUrl => &mut self.base_url,
             SettingsField::Model => &mut self.model,
+            SettingsField::Effort => &mut self.effort,
             SettingsField::KeyEnv => &mut self.key_env,
             SettingsField::KeyFile => &mut self.key_file,
             SettingsField::ApiKey => &mut self.api_key,
+            SettingsField::Dictation => &mut self.dictation,
             SettingsField::Mcp => &mut self.mcp,
         }
     }
@@ -267,6 +286,7 @@ impl SettingsForm {
                 .providers
                 .get(&provider_name)
                 .is_some_and(|provider| provider.thinking),
+            effort: self.effort.text().trim().to_owned(),
             headers,
         };
         let mut config = old.clone();
@@ -274,6 +294,10 @@ impl SettingsForm {
         config.provider.clone_from(&provider_name);
         config.providers.insert(provider_name, provider);
         config.set_mcp_json(&self.mcp.text())?;
+        config.dictation.enabled = matches!(
+            self.dictation.text().trim().to_lowercase().as_str(),
+            "on" | "true" | "yes" | "1"
+        );
         config.validate()?;
         Ok(config)
     }
@@ -295,6 +319,7 @@ pub(super) enum UiEvent {
     Session(SessionEvent),
     SubjectChosen(std::result::Result<SubjectChoice, String>),
     TestResult(std::result::Result<String, String>),
+    Dictation(Option<Focus>, std::result::Result<String, String>),
 }
 
 pub(super) struct PendingStart {
@@ -367,6 +392,11 @@ pub(super) struct App {
     pub diagram_preview: Option<DiagramPreview>,
     pub diagram_preview_cache: Option<VisualCache>,
     pub diagram_preview_error: Option<String>,
+    pub command_help: Option<String>,
+    pub dictation_hold: Option<Instant>,
+    pub dictation_target: Option<Focus>,
+    pub dictation_recorder: Option<crate::dictation::Recorder>,
+    pub dictation_busy: bool,
     pub visual_scroll: usize,
     pub map_visual_rect: Option<Rect>,
     pub image_picker: Option<Picker>,
@@ -486,6 +516,11 @@ impl App {
             diagram_preview: None,
             diagram_preview_cache: None,
             diagram_preview_error: None,
+            command_help: None,
+            dictation_hold: None,
+            dictation_target: None,
+            dictation_recorder: None,
+            dictation_busy: false,
             visual_scroll: 0,
             map_visual_rect: None,
             image_picker,
@@ -569,11 +604,24 @@ impl App {
                     }
                 }
             }
+            UiEvent::Dictation(target, result) => {
+                self.dictation_busy = false;
+                match result {
+                    Ok(text) => {
+                        if let Some(target) = target {
+                            self.insert_dictation(target, &text);
+                        }
+                        self.toast("Dictation inserted.");
+                    }
+                    Err(error) => self.toast(format!("Dictation failed: {error}")),
+                }
+            }
         }
     }
 
     pub fn on_tick(&mut self) {
         self.spinner = self.spinner.wrapping_add(1);
+        self.check_dictation_hold();
         if self
             .toast
             .as_ref()
@@ -581,6 +629,99 @@ impl App {
         {
             self.toast = None;
         }
+    }
+
+    fn check_dictation_hold(&mut self) {
+        if self.dictation_recorder.is_some() || self.dictation_busy {
+            return;
+        }
+        let Some(started) = self.dictation_hold else {
+            return;
+        };
+        if started.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        self.dictation_hold = None;
+        let Some(target) = self.dictation_target else {
+            return;
+        };
+        match crate::dictation::start() {
+            Ok(recorder) => {
+                match target {
+                    Focus::Goal => {
+                        self.goal.remove_trailing_space();
+                    }
+                    Focus::Thinking => {
+                        self.thinking.remove_trailing_space();
+                    }
+                    Focus::Setting(_) | Focus::None => {}
+                }
+                self.dictation_recorder = Some(recorder);
+                self.toast("Listening. Press space again to stop.");
+            }
+            Err(error) => {
+                self.dictation_target = None;
+                self.toast(format!("Could not start dictation: {error:#}"));
+            }
+        }
+    }
+
+    fn handle_dictation_space(&mut self) -> bool {
+        if self.dictation_recorder.is_some() {
+            self.stop_dictation();
+            return true;
+        }
+        if self.dictation_busy {
+            self.toast("Waiting for the previous dictation.");
+            return true;
+        }
+        let focus = self.focus;
+        if !matches!(focus, Focus::Goal | Focus::Thinking) {
+            return false;
+        }
+        self.dictation_hold = Some(Instant::now());
+        self.dictation_target = Some(focus);
+        match focus {
+            Focus::Goal => self.goal.insert_str(" "),
+            Focus::Thinking => self.thinking.insert_str(" "),
+            Focus::Setting(_) | Focus::None => {}
+        }
+        true
+    }
+
+    fn stop_dictation(&mut self) {
+        let Some(recorder) = self.dictation_recorder.take() else {
+            return;
+        };
+        let samples = recorder.stop();
+        let Some(target) = self.dictation_target.take() else {
+            return;
+        };
+        self.dictation_busy = true;
+        self.toast("Transcribing...");
+        let config = self.config.dictation.clone();
+        let ui = self.ui_tx.clone();
+        std::thread::spawn(move || {
+            let result = crate::dictation::transcribe(&samples, &config)
+                .map_err(|error| format!("{error:#}"));
+            let _ = ui.blocking_send(UiEvent::Dictation(Some(target), result));
+        });
+    }
+
+    fn insert_dictation(&mut self, target: Focus, text: &str) {
+        let text = text.trim();
+        if text.is_empty() {
+            return;
+        }
+        let input = match target {
+            Focus::Goal => &mut self.goal,
+            Focus::Thinking => &mut self.thinking,
+            Focus::Setting(_) | Focus::None => return,
+        };
+        if !input.text().trim().is_empty() && !input.text().ends_with(char::is_whitespace) {
+            input.insert_str(" ");
+        }
+        input.insert_str(text);
     }
 
     fn handle_session_event(&mut self, event: SessionEvent) {
@@ -660,6 +801,12 @@ impl App {
             }
             return;
         }
+        if self.command_help.is_some() {
+            if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+                self.command_help = None;
+            }
+            return;
+        }
         if self.session_error.is_some() {
             match key.code {
                 KeyCode::Enter => self.handle_action(Action::Retry),
@@ -682,9 +829,20 @@ impl App {
             }
             return;
         }
+        if key.code == KeyCode::Char(' ') && self.config.dictation.enabled {
+            if self.handle_dictation_space() {
+                return;
+            }
+        } else if self.dictation_hold.is_some() {
+            self.dictation_hold = None;
+        }
 
         match self.focus {
             Focus::Goal => {
+                if key.code == KeyCode::Enter && self.goal.text().trim_start().starts_with('/') {
+                    self.submit_slash_command();
+                    return;
+                }
                 self.goal.handle_key(key);
                 return;
             }
@@ -894,6 +1052,7 @@ impl App {
                     || self.confirm_finish
                     || self.confirm_delete.is_some()
                     || self.diagram_preview.is_some()
+                    || self.command_help.is_some()
                     || self.session_error.is_some()
                 {
                     let point = (mouse.column, mouse.row);
@@ -1109,6 +1268,7 @@ impl App {
             Action::OpenMapDiagram => self.open_map_diagram(),
             Action::OpenQuestionDiagram => self.open_question_diagram(),
             Action::CloseDiagramPreview => self.diagram_preview = None,
+            Action::CloseCommandHelp => self.command_help = None,
             Action::CancelModal => {
                 self.confirm_finish = false;
                 self.confirm_delete = None;
@@ -1288,8 +1448,221 @@ impl App {
         }
     }
 
+    fn submit_slash_command(&mut self) -> bool {
+        let input = self.goal.text();
+        if !input.trim_start().starts_with('/') {
+            return false;
+        }
+        self.goal.clear();
+        if let Err(error) = self.run_slash_command(&input) {
+            self.toast(format!("{error:#}"));
+        }
+        true
+    }
+
+    fn run_slash_command(&mut self, input: &str) -> Result<()> {
+        let body = input.trim().trim_start_matches('/');
+        let mut parts = body.splitn(2, char::is_whitespace);
+        let command = parts.next().unwrap_or("").trim().to_lowercase();
+        let argument = parts.next().unwrap_or("").trim().to_owned();
+        match command.as_str() {
+            "help" => {
+                self.command_help = Some(command_help_text(&self.config));
+            }
+            "status" => {
+                self.command_help = Some(format!(
+                    "{}\n\n{}",
+                    self.provider_status(),
+                    self.dictation_status()
+                ));
+            }
+            "model" | "models" => {
+                if argument.is_empty() {
+                    self.command_help = Some(format!(
+                        "{}\n\nUsage: /model <model-id>\nOpenCode examples: deepseek-v4.1-flash, deepseek-v4-pro, hy4-flash-free",
+                        self.provider_status()
+                    ));
+                } else {
+                    self.set_model(&argument)?;
+                }
+            }
+            "provider" => {
+                if argument.is_empty() {
+                    let names = self
+                        .config
+                        .providers
+                        .keys()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    self.command_help = Some(format!(
+                        "{}\n\nConfigured providers: {names}\nUsage: /provider <name>",
+                        self.provider_status()
+                    ));
+                } else {
+                    self.set_provider(&argument)?;
+                }
+            }
+            "effort" => {
+                if argument.is_empty() {
+                    self.command_help = Some(format!(
+                        "{}\n\nUsage: /effort auto|low|medium|high|xhigh|max",
+                        self.provider_status()
+                    ));
+                } else {
+                    self.set_effort(&argument)?;
+                }
+            }
+            "dictation" => {
+                self.run_dictation_command(&argument)?;
+            }
+            "" => bail!("type /help for commands"),
+            other => bail!("unknown command /{other}; type /help"),
+        }
+        Ok(())
+    }
+
+    fn provider_status(&self) -> String {
+        let provider = self.config.active();
+        let model = provider.map_or("", |provider| provider.model.as_str());
+        let effort = provider
+            .map(|provider| provider.effort.trim())
+            .filter(|effort| !effort.is_empty())
+            .unwrap_or("auto");
+        format!(
+            "Provider: {}\nModel: {}\nEffort: {}",
+            self.config.provider, model, effort
+        )
+    }
+
+    fn set_model(&mut self, model: &str) -> Result<()> {
+        let model = model.trim();
+        if model.is_empty() {
+            bail!("model id cannot be empty");
+        }
+        let mut config = self.config.clone();
+        model.clone_into(&mut config.active_mut().model);
+        self.apply_provider_config(config, &format!("Model set to {model}."))
+    }
+
+    fn set_effort(&mut self, effort: &str) -> Result<()> {
+        let effort = effort.trim().to_lowercase();
+        if !matches!(
+            effort.as_str(),
+            "auto" | "low" | "medium" | "high" | "xhigh" | "max"
+        ) {
+            bail!("effort must be auto, low, medium, high, xhigh, or max");
+        }
+        let mut config = self.config.clone();
+        config.active_mut().effort = if effort == "auto" {
+            String::new()
+        } else {
+            effort.clone()
+        };
+        self.apply_provider_config(config, &format!("Effort set to {effort}."))
+    }
+
+    fn set_provider(&mut self, name: &str) -> Result<()> {
+        let name = name.trim();
+        if !self.config.providers.contains_key(name) {
+            bail!("provider {name} is not configured");
+        }
+        let mut config = self.config.clone();
+        name.clone_into(&mut config.provider);
+        self.apply_provider_config(config, &format!("Provider set to {name}."))
+    }
+
+    fn run_dictation_command(&mut self, argument: &str) -> Result<()> {
+        let mut parts = argument.splitn(2, char::is_whitespace);
+        let action = parts.next().unwrap_or("").trim().to_lowercase();
+        let value = parts.next().unwrap_or("").trim().to_owned();
+        match action.as_str() {
+            "" => {
+                self.command_help = Some(format!(
+                    "{}\n\nUsage: /dictation on|off\n       /dictation model <id>\n       /dictation command <shell command with {{audio}} and optional {{model}}>",
+                    self.dictation_status()
+                ));
+            }
+            "on" | "off" => {
+                let enabled = action == "on";
+                self.set_dictation(enabled)?;
+                self.toast(if enabled {
+                    "Dictation enabled. Hold space for one second in the goal or thinking box."
+                } else {
+                    "Dictation disabled."
+                });
+            }
+            "model" => {
+                if value.is_empty() {
+                    bail!("usage: /dictation model <id>");
+                }
+                let mut config = self.config.clone();
+                config.dictation.model.clone_from(&value);
+                config.save(&self.paths)?;
+                self.config = config;
+                self.toast(format!("Dictation model set to {value}."));
+            }
+            "command" => {
+                if value.is_empty() {
+                    bail!("usage: /dictation command <shell command>");
+                }
+                let mut config = self.config.clone();
+                config.dictation.command.clone_from(&value);
+                config.save(&self.paths)?;
+                self.config = config;
+                self.toast("Dictation command updated.");
+            }
+            other => bail!("unknown dictation action {other:?}; use on, off, model, or command"),
+        }
+        Ok(())
+    }
+
+    fn set_dictation(&mut self, enabled: bool) -> Result<()> {
+        let mut config = self.config.clone();
+        config.dictation.enabled = enabled;
+        config.save(&self.paths)?;
+        self.config = config;
+        self.settings
+            .dictation
+            .set_text(if enabled { "on" } else { "off" });
+        if !enabled {
+            self.dictation_hold = None;
+            self.dictation_target = None;
+            if let Some(recorder) = self.dictation_recorder.take() {
+                let _ = recorder.stop();
+            }
+        }
+        Ok(())
+    }
+
+    fn dictation_status(&self) -> String {
+        format!(
+            "Dictation: {}\nModel: {}\nCommand: {}",
+            if self.config.dictation.enabled {
+                "on"
+            } else {
+                "off"
+            },
+            self.config.dictation.model,
+            self.config.dictation.command
+        )
+    }
+
+    fn apply_provider_config(&mut self, config: Config, message: &str) -> Result<()> {
+        let tutor = build_tutor(&config, &self.secrets)?;
+        config.save(&self.paths)?;
+        self.config = config;
+        self.tutor = Some(tutor);
+        self.settings = SettingsForm::from_config(&self.config);
+        self.toast(message.to_owned());
+        Ok(())
+    }
+
     fn start_new_lesson(&mut self) {
         if self.busy {
+            return;
+        }
+        if self.submit_slash_command() {
             return;
         }
         let Some(tutor) = self.tutor.clone() else {
@@ -2226,6 +2599,13 @@ impl TreeRow {
             TreeRow::Lesson { summary } => format!("lesson:{}", summary.id),
         }
     }
+}
+
+fn command_help_text(config: &Config) -> String {
+    let provider = config.provider.as_str();
+    format!(
+        "Slash commands\n/model <id>       change the active provider model\n/provider <name>  switch configured provider\n/effort <level>   auto, low, medium, high, xhigh, max\n/dictation on|off enable hold-space dictation\n/status            show provider, model, effort and dictation\n\nActive provider: {provider}"
+    )
 }
 
 fn build_tutor(config: &Config, secrets: &Secrets) -> Result<Arc<dyn Tutor>> {

@@ -176,6 +176,14 @@ async fn doctor(live: bool) -> Result<()> {
             );
             println!("thinking    {}", provider.thinking);
             println!(
+                "effort      {}",
+                if provider.effort.trim().is_empty() {
+                    "auto"
+                } else {
+                    &provider.effort
+                }
+            );
+            println!(
                 "base_url    {}",
                 if provider.base_url.is_empty() {
                     "(not set)"
@@ -230,6 +238,22 @@ async fn doctor(live: bool) -> Result<()> {
         "text fallback"
     };
     println!("diagrams    {images}");
+    println!(
+        "dictation   {}{}",
+        if config.dictation.enabled {
+            "on"
+        } else {
+            "off"
+        },
+        if config.dictation.enabled {
+            format!(
+                " · model {} · {}",
+                config.dictation.model, config.dictation.command
+            )
+        } else {
+            String::new()
+        }
+    );
     let mcp = config.enabled_mcp();
     println!(
         "mcp         {} enabled{}",
@@ -251,6 +275,8 @@ async fn doctor(live: bool) -> Result<()> {
         ("unzip", "unzip"),
         ("libreoffice", "libreoffice"),
         ("tesseract", "tesseract"),
+        ("phonon", "phonon"),
+        ("fermion", "fermion"),
     ] {
         let available = std::process::Command::new(command)
             .arg("--version")

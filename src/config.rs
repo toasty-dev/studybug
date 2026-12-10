@@ -61,6 +61,7 @@ pub struct ProviderConfig {
     pub api_key_env: String,
     pub api_key_file: String,
     pub thinking: bool,
+    pub effort: String,
     pub headers: BTreeMap<String, String>,
 }
 
@@ -94,11 +95,30 @@ impl Default for McpServerConfig {
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
+pub struct DictationConfig {
+    pub enabled: bool,
+    pub command: String,
+    pub model: String,
+}
+
+impl Default for DictationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            command: "fermion transcribe {model} {audio}".to_owned(),
+            model: "phonon-2".to_owned(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(default)]
 pub struct Config {
     pub workspace: PathBuf,
     pub provider: String,
     pub providers: BTreeMap<String, ProviderConfig>,
     pub mcp: Vec<McpServerConfig>,
+    pub dictation: DictationConfig,
 }
 
 impl Default for Config {
@@ -108,6 +128,7 @@ impl Default for Config {
             provider: default_provider_name(),
             providers: BTreeMap::new(),
             mcp: Vec::new(),
+            dictation: DictationConfig::default(),
         }
     }
 }
@@ -126,6 +147,7 @@ pub struct ResolvedProvider {
     pub model: String,
     pub api_key: Option<String>,
     pub thinking: bool,
+    pub effort: String,
     pub headers: BTreeMap<String, String>,
 }
 
@@ -160,6 +182,17 @@ impl Config {
             if !provider.base_url.trim().is_empty() && !provider.base_url.starts_with("http") {
                 bail!("provider {name} base_url must start with http");
             }
+            if !provider.effort.trim().is_empty()
+                && !matches!(
+                    provider.effort.trim(),
+                    "auto" | "low" | "medium" | "high" | "xhigh" | "max"
+                )
+            {
+                bail!("provider {name} effort must be auto, low, medium, high, xhigh, or max");
+            }
+        }
+        if self.dictation.enabled && self.dictation.command.trim().is_empty() {
+            bail!("dictation is enabled but its command is empty");
         }
         let mut seen = std::collections::BTreeSet::new();
         for server in &self.mcp {
@@ -224,6 +257,7 @@ impl Config {
             model,
             api_key,
             thinking: provider.thinking,
+            effort: provider.effort.clone(),
             headers: provider
                 .headers
                 .iter()
@@ -342,6 +376,7 @@ mod tests {
                 base_url: "https://api.example.com/v1".to_owned(),
                 model: "example-model".to_owned(),
                 api_key_env: "EXAMPLE_KEY".to_owned(),
+                effort: "high".to_owned(),
                 headers: BTreeMap::new(),
                 ..ProviderConfig::default()
             },
@@ -391,6 +426,7 @@ mod tests {
                 base_url: "https://api.example.com/v1".to_owned(),
                 model: "model".to_owned(),
                 api_key_env: "STUDYBUG_TEST_KEY_NEVER_SET".to_owned(),
+                effort: "medium".to_owned(),
                 headers: BTreeMap::new(),
                 ..ProviderConfig::default()
             },
@@ -403,6 +439,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(resolved.api_key.as_deref(), Some("from-env"));
+        assert_eq!(resolved.effort, "medium");
         let stored = config.resolve_provider_with(&secrets, |_| None).unwrap();
         assert_eq!(stored.api_key.as_deref(), Some("stored"));
     }

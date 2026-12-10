@@ -1,4 +1,5 @@
 mod app;
+mod mascot;
 mod render;
 mod widgets;
 
@@ -364,7 +365,7 @@ mod tests {
     async fn boots_to_settings_without_a_provider() {
         let (mut app, _dir) = fixture();
         assert_eq!(app.tab, Tab::Settings);
-        let text = screen(&mut app, 120, 40);
+        let text = screen(&mut app, 120, 48);
         assert!(text.contains("studybug"));
         assert!(text.contains("Settings"));
         assert!(text.contains("Workspace"));
@@ -489,6 +490,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn slash_commands_change_model_and_effort() {
+        let (mut app, _dir) = fixture();
+        app.tab = Tab::Study;
+        app.config.providers.insert(
+            "default".to_owned(),
+            ProviderConfig {
+                base_url: "https://example.com/v1".to_owned(),
+                model: "old-model".to_owned(),
+                ..ProviderConfig::default()
+            },
+        );
+        app.focus = Focus::Goal;
+        app.goal.set_text("/model new-model");
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.config.active().map(|provider| provider.model.as_str()),
+            Some("new-model")
+        );
+        let saved = crate::config::Config::load(&app.paths).unwrap();
+        assert_eq!(
+            saved.active().map(|provider| provider.model.as_str()),
+            Some("new-model")
+        );
+
+        app.focus = Focus::Goal;
+        app.goal.set_text("/effort high");
+        key(&mut app, KeyCode::Enter);
+        assert_eq!(
+            app.config.active().map(|provider| provider.effort.as_str()),
+            Some("high")
+        );
+
+        app.focus = Focus::Goal;
+        app.goal.set_text("/dictation on");
+        key(&mut app, KeyCode::Enter);
+        assert!(app.config.dictation.enabled);
+
+        app.focus = Focus::Goal;
+        app.goal.set_text("/help");
+        key(&mut app, KeyCode::Enter);
+        assert!(app.command_help.is_some());
+    }
+
+    #[tokio::test]
     async fn study_intake_and_question_are_rendered_and_clickable() {
         let (mut app, _dir) = fixture();
         app.tab = Tab::Study;
@@ -499,6 +544,7 @@ mod tests {
         assert!(text.contains("Subject: chosen from your goal"));
         assert!(text.contains("Start lesson"));
         assert!(text.contains("Attach files"));
+        assert!(text.contains("What are we learning?"));
 
         app.view = Some(SessionView {
             revision: 1,

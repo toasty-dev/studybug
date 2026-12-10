@@ -1,6 +1,7 @@
 pub mod agents;
 pub mod cli;
 pub mod config;
+pub mod dictation;
 mod fsutil;
 pub mod graph;
 pub mod import;

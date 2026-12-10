@@ -1,6 +1,7 @@
 use super::app::{
     Action, App, DeleteTarget, Focus, Hitbox, SettingsField, Tab, TreeRow, VisualCache, VisualMode,
 };
+use super::mascot;
 use super::widgets::{ButtonKind, draw_button, draw_field_label, wrap_styled, wrap_words};
 use crate::graph;
 use crate::markdown;
@@ -91,6 +92,9 @@ impl App {
         if let Some(preview) = self.diagram_preview.clone() {
             self.render_diagram_preview(frame, area, &preview);
         }
+        if let Some(help) = self.command_help.clone() {
+            self.render_command_help(frame, area, &help);
+        }
         if let Some(cursor) = self.cursor {
             frame.set_cursor_position(cursor);
         }
@@ -178,7 +182,11 @@ impl App {
         frame.render_widget(Block::new().style(Style::default().bg(theme::PANEL)), area);
         let message = self.toast.as_ref().map_or_else(
             || {
-                if self.busy && !self.busy_status.is_empty() {
+                if self.dictation_recorder.is_some() {
+                    "Listening... press space again to stop".to_owned()
+                } else if self.dictation_busy {
+                    "Transcribing with Phonon...".to_owned()
+                } else if self.busy && !self.busy_status.is_empty() {
                     self.busy_status.clone()
                 } else {
                     self.store.root().display().to_string()
@@ -199,6 +207,54 @@ impl App {
             .style(Style::default().bg(theme::PANEL)),
             area,
         );
+    }
+
+    fn render_mascot(&self, frame: &mut Frame, area: Rect) {
+        let pose = mascot::for_view(
+            self.busy,
+            self.session_error.is_some(),
+            self.view.as_ref().is_some_and(|view| view.done),
+            self.view.as_ref().map(|view| view.phase),
+            self.view
+                .as_ref()
+                .is_some_and(|view| view.question.is_some()),
+        );
+        let mascot = pose.mascot();
+        let art_width = 10_u16;
+        for (index, line) in mascot.art.iter().enumerate() {
+            if area.y + index as u16 >= area.bottom() {
+                break;
+            }
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    *line,
+                    Style::default().fg(theme::ACCENT).bg(theme::PANEL),
+                )),
+                Rect {
+                    x: area.x + 1,
+                    y: area.y + index as u16,
+                    width: area.width.saturating_sub(1),
+                    height: 1,
+                },
+            );
+        }
+        if area.width > art_width + 2 {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    fit_width(
+                        mascot.prompt,
+                        area.width.saturating_sub(art_width + 2) as usize,
+                    ),
+                    Style::default().fg(theme::TEAL).bg(theme::PANEL),
+                )),
+                Rect {
+                    x: area.x + art_width,
+                    y: area.y + 1,
+                    width: area.width.saturating_sub(art_width),
+                    height: 1,
+                },
+            );
+        }
     }
 
     fn render_study(&mut self, frame: &mut Frame, area: Rect) {
@@ -325,14 +381,31 @@ impl App {
             .style(Style::default().bg(theme::PANEL));
         let history_inner = history_block.inner(rows[1]);
         frame.render_widget(history_block, rows[1]);
-        self.study_history_rect = Some(history_inner);
+        let history_area = if history_inner.height > 6 {
+            let mascot_area = Rect {
+                x: history_inner.x,
+                y: history_inner.y,
+                width: history_inner.width,
+                height: 5,
+            };
+            self.render_mascot(frame, mascot_area);
+            Rect {
+                x: history_inner.x,
+                y: history_inner.y + 5,
+                width: history_inner.width,
+                height: history_inner.height - 5,
+            }
+        } else {
+            history_inner
+        };
+        self.study_history_rect = Some(history_area);
         let Some(view) = &self.view else {
             frame.render_widget(
                 Paragraph::new(Span::styled(
                     "No active conversation.",
                     Style::default().fg(theme::FAINT),
                 )),
-                history_inner,
+                history_area,
             );
             return;
         };
@@ -342,15 +415,15 @@ impl App {
                     "No answers yet.",
                     Style::default().fg(theme::FAINT),
                 )),
-                history_inner,
+                history_area,
             );
             return;
         }
         let max_scroll = view.history.len().saturating_sub(1);
         self.study_history_scroll = self.study_history_scroll.min(max_scroll);
-        let mut y = history_inner.y;
+        let mut y = history_area.y;
         let mut index = self.study_history_scroll;
-        while index < view.history.len() && y < history_inner.bottom() {
+        while index < view.history.len() && y < history_area.bottom() {
             let item = &view.history[index];
             let stage = match item.stage {
                 crate::model::Stage::Measure => "Measure",
@@ -366,7 +439,7 @@ impl App {
                             item.confidence,
                             if item.correct { "correct" } else { "missed" }
                         ),
-                        history_inner.width as usize,
+                        history_area.width as usize,
                     ),
                     Style::default().fg(if item.correct {
                         theme::SUCCESS
@@ -375,28 +448,28 @@ impl App {
                     }),
                 )),
                 Rect {
-                    x: history_inner.x,
+                    x: history_area.x,
                     y,
-                    width: history_inner.width,
+                    width: history_area.width,
                     height: 1,
                 },
             );
             y += 1;
-            if y >= history_inner.bottom() {
+            if y >= history_area.bottom() {
                 break;
             }
             frame.render_widget(
                 Paragraph::new(Span::styled(
                     fit_width(
                         &format!("  {}", item.prompt.replace('\n', " ")),
-                        history_inner.width as usize,
+                        history_area.width as usize,
                     ),
                     Style::default().fg(theme::MUTED),
                 )),
                 Rect {
-                    x: history_inner.x,
+                    x: history_area.x,
                     y,
-                    width: history_inner.width,
+                    width: history_area.width,
                     height: 1,
                 },
             );
@@ -1957,9 +2030,14 @@ impl App {
                 (SettingsField::Kind, "API style"),
                 (SettingsField::BaseUrl, "Base URL"),
                 (SettingsField::Model, "Model"),
+                (
+                    SettingsField::Effort,
+                    "Effort (auto/low/medium/high/xhigh/max)",
+                ),
                 (SettingsField::KeyEnv, "API key environment variable"),
                 (SettingsField::KeyFile, "API key file"),
                 (SettingsField::ApiKey, "API key"),
+                (SettingsField::Dictation, "Dictation (on/off)"),
                 (SettingsField::Mcp, "MCP servers (JSON)"),
             ];
             let label = labels
@@ -2331,6 +2409,44 @@ impl App {
             ButtonKind::Secondary,
             true,
             Action::CloseDiagramPreview,
+        );
+    }
+
+    fn render_command_help(&mut self, frame: &mut Frame, area: Rect, text: &str) {
+        let rect = centered(area, area.width.saturating_sub(8).min(82), 13);
+        frame.render_widget(Clear, rect);
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::ACCENT_SOFT))
+            .title(Span::styled(
+                " Commands ",
+                Style::default().fg(theme::ACCENT),
+            ))
+            .style(Style::default().bg(theme::PANEL));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+        frame.render_widget(
+            Paragraph::new(text.to_owned()).style(Style::default().fg(theme::TEXT)),
+            Rect {
+                x: inner.x + 1,
+                y: inner.y + 1,
+                width: inner.width.saturating_sub(2),
+                height: inner.height.saturating_sub(5),
+            },
+        );
+        self.modal_button(
+            frame,
+            Rect {
+                x: inner.x,
+                y: inner.bottom() - 3,
+                width: inner.width.min(18),
+                height: 3,
+            },
+            "Close",
+            ButtonKind::Secondary,
+            true,
+            Action::CloseCommandHelp,
         );
     }
 
