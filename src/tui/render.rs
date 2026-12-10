@@ -1,5 +1,6 @@
 use super::app::{
-    Action, App, DeleteTarget, Focus, Hitbox, SettingsField, Tab, TreeRow, VisualCache, VisualMode,
+    Action, App, DeleteTarget, EFFORT_LEVELS, Focus, Hitbox, SLASH_COMMANDS, SettingsField, Tab,
+    TreeRow, VisualCache, VisualMode,
 };
 use super::mascot;
 use super::widgets::{ButtonKind, draw_button, draw_field_label, wrap_styled, wrap_words};
@@ -182,6 +183,22 @@ impl App {
         frame.render_widget(Block::new().style(Style::default().bg(theme::PANEL)), area);
         let message = self.toast.as_ref().map_or_else(
             || {
+                if self.focus == Focus::Goal && self.goal.text().trim_start().starts_with('/') {
+                    let body = self.goal.text();
+                    let prefix = body.trim().trim_start_matches('/');
+                    let prefix = prefix.split_whitespace().next().unwrap_or("");
+                    let suggestions = SLASH_COMMANDS
+                        .iter()
+                        .filter(|(name, _)| name.starts_with(prefix))
+                        .map(|(name, _)| format!("/{name}"))
+                        .collect::<Vec<_>>()
+                        .join("  ");
+                    return if suggestions.is_empty() {
+                        "Unknown command · /help".to_owned()
+                    } else {
+                        format!("{suggestions}  · Tab completes")
+                    };
+                }
                 if self.dictation_recorder.is_some() {
                     "Listening... press space again to stop".to_owned()
                 } else if self.dictation_busy {
@@ -1919,6 +1936,96 @@ impl App {
         }
     }
 
+    fn render_effort_slider(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(if focused {
+                theme::ACCENT
+            } else {
+                theme::BORDER
+            }))
+            .style(Style::default().bg(theme::PANEL));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+        let count = EFFORT_LEVELS.len() as u16;
+        let widths = inner.width / count;
+        if widths == 0 {
+            return;
+        }
+        for (index, label) in EFFORT_LEVELS.iter().enumerate() {
+            let index = u16::try_from(index).unwrap_or(0);
+            let x = inner.x + index * widths;
+            let rect = Rect {
+                x,
+                y: inner.y,
+                width: if index + 1 == count {
+                    inner.right().saturating_sub(x)
+                } else {
+                    widths
+                },
+                height: 1,
+            };
+            let selected = usize::from(index) == self.settings.effort_index;
+            let style = if selected {
+                Style::default()
+                    .fg(theme::BACKDROP)
+                    .bg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::MUTED).bg(theme::PANEL)
+            };
+            frame.render_widget(
+                Paragraph::new(Span::styled(format!(" {label} "), style))
+                    .alignment(Alignment::Center),
+                rect,
+            );
+            self.hitboxes.push(Hitbox {
+                rect,
+                action: Action::EffortSet(usize::from(index)),
+            });
+        }
+    }
+
+    fn render_dictation_toggle(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(if focused {
+                theme::ACCENT
+            } else {
+                theme::BORDER
+            }))
+            .style(Style::default().bg(theme::PANEL));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        let label = if self.settings.dictation_enabled {
+            " On "
+        } else {
+            " Off "
+        };
+        let kind = if self.settings.dictation_enabled {
+            ButtonKind::Primary
+        } else {
+            ButtonKind::Secondary
+        };
+        let width = u16::try_from(label.chars().count()).unwrap_or(4) + 2;
+        let rect = Rect {
+            x: inner.x,
+            y: inner.y,
+            width: width.min(inner.width),
+            height: inner.height,
+        };
+        draw_button(frame, rect, label, kind, true);
+        self.hitboxes.push(Hitbox {
+            rect,
+            action: Action::ToggleDictation,
+        });
+    }
+
     fn render_settings(&mut self, frame: &mut Frame, area: Rect) {
         let width = area.width.saturating_sub(4).min(92);
         let x = area.x + (area.width.saturating_sub(width)) / 2;
@@ -2069,17 +2176,22 @@ impl App {
                     height: input_height,
                 };
                 let focused = self.focus == Focus::Setting(field);
-                let cursor = self
-                    .settings
-                    .field_mut(field)
-                    .render(frame, input_rect, focused);
-                if let Some(cursor) = cursor {
-                    self.cursor = Some(cursor);
+                if field == SettingsField::Effort {
+                    self.render_effort_slider(frame, input_rect, focused);
+                } else if field == SettingsField::Dictation {
+                    self.render_dictation_toggle(frame, input_rect, focused);
+                } else if let Some(input) = self.settings.field_mut(field) {
+                    let cursor = input.render(frame, input_rect, focused);
+                    if let Some(cursor) = cursor {
+                        self.cursor = Some(cursor);
+                    }
                 }
-                self.hitboxes.push(Hitbox {
-                    rect: input_rect,
-                    action: Action::Focus(Focus::Setting(field)),
-                });
+                if !matches!(field, SettingsField::Effort | SettingsField::Dictation) {
+                    self.hitboxes.push(Hitbox {
+                        rect: input_rect,
+                        action: Action::Focus(Focus::Setting(field)),
+                    });
+                }
             }
             if field == SettingsField::Provider {
                 let chip_y = input_y + i32::from(input_height);
@@ -2678,7 +2790,10 @@ impl App {
         let cursor = match focus {
             Focus::Goal => self.goal.render(frame, rect, focused),
             Focus::Thinking => self.thinking.render(frame, rect, focused),
-            Focus::Setting(field) => self.settings.field_mut(field).render(frame, rect, focused),
+            Focus::Setting(field) => self
+                .settings
+                .field_mut(field)
+                .and_then(|input| input.render(frame, rect, focused)),
             Focus::None => None,
         };
         if let Some(cursor) = cursor {

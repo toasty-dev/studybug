@@ -16,6 +16,7 @@ pub struct TextInput {
     pub multiline: bool,
     pub masked: bool,
     pub placeholder: String,
+    pub slash_highlight: bool,
     scroll: usize,
 }
 
@@ -28,6 +29,7 @@ impl TextInput {
             multiline: false,
             masked: false,
             placeholder: placeholder.into(),
+            slash_highlight: false,
             scroll: 0,
         }
     }
@@ -37,6 +39,10 @@ impl TextInput {
             multiline: true,
             ..Self::single(placeholder)
         }
+    }
+
+    pub fn enable_slash_highlight(&mut self) {
+        self.slash_highlight = true;
     }
 
     pub fn masked(placeholder: impl Into<String>) -> Self {
@@ -332,9 +338,7 @@ impl TextInput {
                 .iter()
                 .skip(self.scroll)
                 .take(usize::from(inner.height))
-                .map(|line| {
-                    Line::from(Span::styled(line.clone(), Style::default().fg(theme::TEXT)))
-                })
+                .map(|line| styled_input_line(line, self.slash_highlight))
                 .collect()
         };
         frame.render_widget(
@@ -349,6 +353,35 @@ impl TextInput {
         }
         None
     }
+}
+
+fn styled_input_line(line: &str, slash_highlight: bool) -> Line<'static> {
+    if slash_highlight
+        && line.starts_with('/')
+        && let Some(split) = line.find(char::is_whitespace)
+    {
+        return Line::from(vec![
+            Span::styled(
+                line[..split].to_owned(),
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(line[split..].to_owned(), Style::default().fg(theme::TEXT)),
+        ]);
+    }
+    if slash_highlight && line.starts_with('/') {
+        return Line::from(Span::styled(
+            line.to_owned(),
+            Style::default()
+                .fg(theme::ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    Line::from(Span::styled(
+        line.to_owned(),
+        Style::default().fg(theme::TEXT),
+    ))
 }
 
 pub fn char_index_to_byte(value: &str, char_index: usize) -> usize {
@@ -677,6 +710,15 @@ pub fn supported_lesson_file(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slash_command_lines_are_styled() {
+        let line = styled_input_line("/model deepseek-v4.1-flash", true);
+        assert_eq!(line.spans[0].content.as_ref(), "/model");
+        assert_eq!(line.spans[1].content.as_ref(), " deepseek-v4.1-flash");
+        let plain = styled_input_line("ordinary goal", true);
+        assert_eq!(plain.spans.len(), 1);
+    }
 
     #[test]
     fn text_input_edits_and_moves() {

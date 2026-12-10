@@ -159,7 +159,9 @@ Type a command in the goal box and press Enter, or click **Start lesson**. Comma
 /help             show the command list
 ```
 
-For OpenCode, examples include `deepseek-v4.1-flash`, `deepseek-v4-pro`, and `hy4-flash-free`; the model field accepts whatever model id your subscription exposes.
+For OpenCode, examples include `deepseek-v4.1-flash`, `deepseek-v4-pro`, and `hy4-flash-free`; the model field accepts whatever model id your subscription exposes. While typing a slash command, matching commands appear in the footer and the command name is highlighted; Tab completes the command.
+
+The provider effort control is a six-step slider in Settings: auto, low, medium, high, xhigh, max. Slash commands can set it directly.
 
 ## Dictation
 
@@ -169,7 +171,7 @@ Dictation is optional and local. Install Phonon once:
 pip install fermion-research
 ```
 
-Enable it with `/dictation on` or in Settings. Hold Space for one second while the goal or thinking box is focused. StudyBug records through the default microphone and sends the audio to `fermion transcribe phonon-2 <file>`. Press Space again to stop; the transcript is inserted into the focused box. The first transcription downloads the Phonon model. Change the model with `/dictation model phonon-2.5-en`, or replace the command with another local STT engine using the `{audio}` and `{model}` placeholders.
+Enable it with `/dictation on` or the Settings toggle. Make sure `fermion` is on your PATH, or set an absolute path in `[dictation].command`. Hold Space for one second while the goal or thinking box is focused. StudyBug records through the default microphone and sends the audio to `fermion transcribe phonon-2 <file>`. Press Space again to stop; the transcript is inserted into the focused box. The first transcription downloads the Phonon model. Change the model with `/dictation model phonon-2.5-en`, or replace the command with another local STT engine using the `{audio}` and `{model}` placeholders.
 
 ## Starting a lesson
 
@@ -221,7 +223,7 @@ Files are written with a temp-file-and-rename so an interrupted session does not
 - **Library** is the subject and lesson tree with a Markdown preview.
 - **Review** lists every saved session with accuracy, confidence history, concepts, and next goals.
 - **Map** shows mastery per subject, explicit links, shared concepts, and the latest concept map. The **Lesson flow** and **Subject graph** diagrams are generated as SVG and displayed with Kitty, iTerm2, or Sixel graphics; other terminals get an ASCII fallback.
-- **Settings** edits the active provider, workspace, API key, effort, dictation toggle, MCP servers, and API style, and shows the learner model.
+- **Settings** edits the active provider, workspace, API key, a six-level effort slider, a dictation toggle, MCP servers, and API style, and shows the learner model.
 - Mouse: click tabs, options, buttons, tree rows, and the confidence bar; drag the confidence bar; scroll the panels. Drop files anywhere on the Study intake.
 - Keyboard: numbers select an option, `Enter` submits or continues, `Delete` removes the selected Study or Library item, `Esc` closes the diagram preview, hold `Space` for one second to start dictation, `Tab` moves between fields, `Ctrl+S` saves Settings, `Ctrl+Q` quits.
 - Set `STUDYBUG_NO_IMAGES=1` to force the ASCII diagram fallback.
@@ -256,7 +258,7 @@ Every model reply must be JSON; StudyBug validates four distinct options and one
 
 ## Testing
 
-The suite covers config and secret permissions, provider model/effort switching, slash commands, storage and atomic writes, multiple attachments, import formats (PPTX, XLSX, ODT, EPUB, RTF, notebooks, text), Unicode-safe slugs, white-page SVG generation and rasterization, structured function/number-line/vector/bar diagram rendering, thousandth normalization for decimal answer choices, safety validation for question SVGs, content-based lesson titles, lesson and subject deletion, growing thinking input, question diagram fallback and click preview, mascot poses, local dictation resampling and configurable transcription commands, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, automatic subject choice, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and HTTP round trips through OpenAI-compatible and Anthropic-compatible mocks. 75 library tests and 2 HTTP integration tests pass.
+The suite covers config and secret permissions, provider model/effort switching, slash commands, storage and atomic writes, multiple attachments, import formats (PPTX, XLSX, ODT, EPUB, RTF, notebooks, text), Unicode-safe slugs, white-page SVG generation and rasterization, structured function/number-line/vector/bar diagram rendering, thousandth normalization for decimal answer choices, safety validation for question SVGs, content-based lesson titles, lesson and subject deletion, growing thinking input, question diagram fallback and click preview, mascot poses, slash autocomplete and highlighting, effort slider and dictation toggle controls, local dictation resampling and configurable transcription commands, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, automatic subject choice, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and HTTP round trips through OpenAI-compatible and Anthropic-compatible mocks. 77 library tests and 2 HTTP integration tests pass.
 
 A separate ignored test exercises a live provider and a real PrismSearch MCP server through measure, research, plan, practice, repair, feedback, follow-up, and learner-model generation:
 

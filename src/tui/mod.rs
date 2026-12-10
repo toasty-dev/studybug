@@ -528,6 +528,14 @@ mod tests {
         assert!(app.config.dictation.enabled);
 
         app.focus = Focus::Goal;
+        app.goal.set_text("/mo");
+        app.toast = None;
+        let text = screen(&mut app, 120, 48);
+        assert!(text.contains("/model"));
+        key(&mut app, KeyCode::Tab);
+        assert_eq!(app.goal.text(), "/model ");
+
+        app.focus = Focus::Goal;
         app.goal.set_text("/help");
         key(&mut app, KeyCode::Enter);
         assert!(app.command_help.is_some());
@@ -608,6 +616,34 @@ mod tests {
         key(&mut app, KeyCode::Char('b'));
         key(&mut app, KeyCode::Char('c'));
         assert_eq!(app.settings.model.text(), "abc");
+    }
+
+    #[tokio::test]
+    async fn effort_slider_and_dictation_toggle_are_controls() {
+        let (mut app, _dir) = fixture();
+        app.focus = Focus::Setting(SettingsField::Effort);
+        key(&mut app, KeyCode::Right);
+        key(&mut app, KeyCode::Right);
+        assert_eq!(app.settings.effort_index, 2);
+        let _ = screen(&mut app, 120, 48);
+        let hit = app
+            .hitboxes
+            .iter()
+            .find(|hit| matches!(hit.action, Action::EffortSet(5)))
+            .cloned()
+            .expect("max effort segment");
+        let mouse = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: hit.rect.x + 1,
+            row: hit.rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.handle_ui_event(UiEvent::Input(Event::Mouse(mouse)));
+        assert_eq!(app.settings.effort_index, 5);
+
+        app.focus = Focus::Setting(SettingsField::Dictation);
+        key(&mut app, KeyCode::Enter);
+        assert!(app.settings.dictation_enabled);
     }
 
     #[tokio::test]

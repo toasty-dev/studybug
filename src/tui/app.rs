@@ -50,6 +50,17 @@ impl Tab {
     }
 }
 
+pub(super) const EFFORT_LEVELS: [&str; 6] = ["auto", "low", "medium", "high", "xhigh", "max"];
+
+pub(super) const SLASH_COMMANDS: &[(&str, &str)] = &[
+    ("model", "change the active provider model"),
+    ("provider", "switch configured provider"),
+    ("effort", "set reasoning effort"),
+    ("dictation", "enable or configure dictation"),
+    ("status", "show provider and dictation status"),
+    ("help", "show commands"),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SettingsField {
     Workspace,
@@ -111,6 +122,8 @@ pub(super) enum Action {
     OpenQuestionDiagram,
     CloseDiagramPreview,
     CloseCommandHelp,
+    EffortSet(usize),
+    ToggleDictation,
     CancelModal,
     NewLesson,
     MorePractice,
@@ -187,11 +200,11 @@ pub(super) struct SettingsForm {
     pub kind: TextInput,
     pub base_url: TextInput,
     pub model: TextInput,
-    pub effort: TextInput,
+    pub effort_index: usize,
     pub key_env: TextInput,
     pub key_file: TextInput,
     pub api_key: TextInput,
-    pub dictation: TextInput,
+    pub dictation_enabled: bool,
     pub mcp: TextInput,
 }
 
@@ -211,18 +224,15 @@ impl SettingsForm {
         base_url.set_text(&active.base_url);
         let mut model = TextInput::single("model name");
         model.set_text(&active.model);
-        let mut effort = TextInput::single("auto, low, medium, high, xhigh, max");
-        effort.set_text(&active.effort);
+        let effort_index = EFFORT_LEVELS
+            .iter()
+            .position(|level| level.eq_ignore_ascii_case(active.effort.trim()))
+            .unwrap_or(0);
         let mut key_env = TextInput::single("API_KEY_ENV");
         key_env.set_text(&active.api_key_env);
         let mut key_file = TextInput::single("path to a key file (optional)");
         key_file.set_text(&active.api_key_file);
-        let mut dictation = TextInput::single("on or off");
-        dictation.set_text(if config.dictation.enabled {
-            "on"
-        } else {
-            "off"
-        });
+        let dictation_enabled = config.dictation.enabled;
         let mut mcp = TextInput::multiline("[]");
         mcp.set_text(&config.mcp_json().unwrap_or_else(|_| "[]".to_owned()));
         Self {
@@ -231,28 +241,27 @@ impl SettingsForm {
             kind,
             base_url,
             model,
-            effort,
+            effort_index,
             key_env,
             key_file,
             api_key: TextInput::masked("stored locally"),
-            dictation,
+            dictation_enabled,
             mcp,
         }
     }
 
-    pub(super) fn field_mut(&mut self, field: SettingsField) -> &mut TextInput {
+    pub(super) fn field_mut(&mut self, field: SettingsField) -> Option<&mut TextInput> {
         match field {
-            SettingsField::Workspace => &mut self.workspace,
-            SettingsField::Provider => &mut self.provider,
-            SettingsField::Kind => &mut self.kind,
-            SettingsField::BaseUrl => &mut self.base_url,
-            SettingsField::Model => &mut self.model,
-            SettingsField::Effort => &mut self.effort,
-            SettingsField::KeyEnv => &mut self.key_env,
-            SettingsField::KeyFile => &mut self.key_file,
-            SettingsField::ApiKey => &mut self.api_key,
-            SettingsField::Dictation => &mut self.dictation,
-            SettingsField::Mcp => &mut self.mcp,
+            SettingsField::Workspace => Some(&mut self.workspace),
+            SettingsField::Provider => Some(&mut self.provider),
+            SettingsField::Kind => Some(&mut self.kind),
+            SettingsField::BaseUrl => Some(&mut self.base_url),
+            SettingsField::Model => Some(&mut self.model),
+            SettingsField::KeyEnv => Some(&mut self.key_env),
+            SettingsField::KeyFile => Some(&mut self.key_file),
+            SettingsField::ApiKey => Some(&mut self.api_key),
+            SettingsField::Mcp => Some(&mut self.mcp),
+            SettingsField::Effort | SettingsField::Dictation => None,
         }
     }
 
@@ -286,7 +295,11 @@ impl SettingsForm {
                 .providers
                 .get(&provider_name)
                 .is_some_and(|provider| provider.thinking),
-            effort: self.effort.text().trim().to_owned(),
+            effort: if self.effort_index == 0 {
+                String::new()
+            } else {
+                EFFORT_LEVELS[self.effort_index.min(EFFORT_LEVELS.len() - 1)].to_owned()
+            },
             headers,
         };
         let mut config = old.clone();
@@ -294,10 +307,7 @@ impl SettingsForm {
         config.provider.clone_from(&provider_name);
         config.providers.insert(provider_name, provider);
         config.set_mcp_json(&self.mcp.text())?;
-        config.dictation.enabled = matches!(
-            self.dictation.text().trim().to_lowercase().as_str(),
-            "on" | "true" | "yes" | "1"
-        );
+        config.dictation.enabled = self.dictation_enabled;
         config.validate()?;
         Ok(config)
     }
@@ -450,6 +460,7 @@ impl App {
         });
         let mut goal =
             TextInput::multiline("What do you want to understand? Drop lesson files here.");
+        goal.enable_slash_highlight();
         if let Some(value) = start.goal {
             goal.set_text(&value);
         }
@@ -816,7 +827,11 @@ impl App {
             return;
         }
         if key.code == KeyCode::Tab {
-            self.cycle_focus(!key.modifiers.contains(KeyModifiers::SHIFT));
+            if self.focus == Focus::Goal && self.goal.text().trim_start().starts_with('/') {
+                self.complete_slash_command();
+            } else {
+                self.cycle_focus(!key.modifiers.contains(KeyModifiers::SHIFT));
+            }
             return;
         }
         if key.code == KeyCode::Esc {
@@ -850,12 +865,36 @@ impl App {
                 self.thinking.handle_key(key);
                 return;
             }
+            Focus::Setting(SettingsField::Effort) => {
+                match key.code {
+                    KeyCode::Left | KeyCode::Down => {
+                        self.settings.effort_index = self.settings.effort_index.saturating_sub(1);
+                    }
+                    KeyCode::Right | KeyCode::Up => {
+                        self.settings.effort_index =
+                            (self.settings.effort_index + 1).min(EFFORT_LEVELS.len() - 1);
+                    }
+                    _ => {}
+                }
+                return;
+            }
+            Focus::Setting(SettingsField::Dictation) => {
+                if matches!(
+                    key.code,
+                    KeyCode::Enter | KeyCode::Char(' ') | KeyCode::Left | KeyCode::Right
+                ) {
+                    self.settings.dictation_enabled = !self.settings.dictation_enabled;
+                }
+                return;
+            }
             Focus::Setting(field) => {
                 if key.code == KeyCode::Enter && !matches!(field, SettingsField::Mcp) {
                     self.cycle_focus(true);
                     return;
                 }
-                self.settings.field_mut(field).handle_key(key);
+                if let Some(input) = self.settings.field_mut(field) {
+                    input.handle_key(key);
+                }
                 return;
             }
             Focus::None => {}
@@ -972,7 +1011,11 @@ impl App {
         match self.focus {
             Focus::Goal => self.goal.insert_str(text),
             Focus::Thinking => self.thinking.insert_str(text),
-            Focus::Setting(field) => self.settings.field_mut(field).insert_str(text),
+            Focus::Setting(field) => {
+                if let Some(input) = self.settings.field_mut(field) {
+                    input.insert_str(text);
+                }
+            }
             Focus::None => {}
         }
     }
@@ -1269,6 +1312,12 @@ impl App {
             Action::OpenQuestionDiagram => self.open_question_diagram(),
             Action::CloseDiagramPreview => self.diagram_preview = None,
             Action::CloseCommandHelp => self.command_help = None,
+            Action::EffortSet(index) => {
+                self.settings.effort_index = index.min(EFFORT_LEVELS.len() - 1);
+            }
+            Action::ToggleDictation => {
+                self.settings.dictation_enabled = !self.settings.dictation_enabled;
+            }
             Action::CancelModal => {
                 self.confirm_finish = false;
                 self.confirm_delete = None;
@@ -1336,6 +1385,10 @@ impl App {
                     });
                     self.settings.base_url.set_text(&provider.base_url);
                     self.settings.model.set_text(&provider.model);
+                    self.settings.effort_index = EFFORT_LEVELS
+                        .iter()
+                        .position(|level| level.eq_ignore_ascii_case(provider.effort.trim()))
+                        .unwrap_or(0);
                     self.settings.key_env.set_text(&provider.api_key_env);
                     self.settings.key_file.set_text(&provider.api_key_file);
                     self.settings.api_key.clear();
@@ -1446,6 +1499,22 @@ impl App {
             }
             Err(_) => self.toast("The session is busy. Wait for it to finish."),
         }
+    }
+
+    fn complete_slash_command(&mut self) {
+        let input = self.goal.text();
+        let body = input.trim().trim_start_matches('/');
+        if body.contains(char::is_whitespace) {
+            return;
+        }
+        let command = body.to_lowercase();
+        let Some((name, _)) = SLASH_COMMANDS
+            .iter()
+            .find(|(name, _)| name.starts_with(&command))
+        else {
+            return;
+        };
+        self.goal.set_text(&format!("/{name} "));
     }
 
     fn submit_slash_command(&mut self) -> bool {
@@ -1622,9 +1691,7 @@ impl App {
         config.dictation.enabled = enabled;
         config.save(&self.paths)?;
         self.config = config;
-        self.settings
-            .dictation
-            .set_text(if enabled { "on" } else { "off" });
+        self.settings.dictation_enabled = enabled;
         if !enabled {
             self.dictation_hold = None;
             self.dictation_target = None;
