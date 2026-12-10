@@ -186,6 +186,7 @@ Rules:
 - The learner also reports confidence and optional thinking, so separate lucky guesses from understanding.
 - Prefer the structured "visual" field for standard graphs. Example: {"kind":"function_plot","alt":"one sentence","title":"...","x_range":[-5,5],"y_range":[-5,5],"series":[{"expression":"x^2","label":"y=x^2"}],"markers":[{"x":1,"y":1,"label":"(1,1)"}]}. Number lines use min, max and markers; vector diagrams use vectors; bar charts use bars. Use "visual_svg" only for free-form diagrams that do not fit those kinds.
 - If a question depends on a graph, chart, diagram, geometry, vectors, a circuit, or a data plot, include "visual_svg": a self-contained SVG with viewBox "0 0 600 360" that shows the setup, not the answer. Otherwise use "". Include "visual_alt": one plain-language sentence describing the visual. Use a white background and black text. Never use scripts, external images, or links in the SVG.
+- For numeric answers, write every numeric option to three decimal places, rounded to the nearest thousandth, and include units consistently. Do not mix rounded and unrounded choices.
 - Return only JSON matching this schema. No prose, no markdown fences.
 
 Schema:
@@ -261,6 +262,7 @@ Rules:
 - Questions have exactly four options, one correct, plausible distractors, no "all of the above".
 - The title names the content being taught as a short noun phrase (2 to 5 words, title case), not the learner's situation or goal wording. Use "1-D Kinematics", never "I am behind in AP Physics". Practice focus lists the ideas that most need retrieval practice.
 - Prefer the structured "visual" field for standard graphs. Example: {"kind":"function_plot","alt":"one sentence","title":"...","x_range":[-5,5],"y_range":[-5,5],"series":[{"expression":"x^2","label":"y=x^2"}],"markers":[{"x":1,"y":1,"label":"(1,1)"}]}. Number lines use min, max and markers; vector diagrams use vectors; bar charts use bars. Use "visual_svg" only for free-form diagrams that do not fit those kinds.
+- For numeric answers, write every numeric option to three decimal places, rounded to the nearest thousandth, and include units consistently. Do not mix rounded and unrounded choices.
 - If a prediction or check depends on a graph, chart, diagram, geometry, vectors, a circuit, or data, include "visual_svg": a self-contained SVG with viewBox "0 0 600 360" showing the setup, not the answer. Otherwise use "". Include "visual_alt": one plain-language sentence. Use a white background and black text. Never use scripts, external images, or links.
 - Return only JSON matching this schema. No prose, no markdown fences.
 
@@ -562,7 +564,7 @@ fn mark_verified(brief: &mut ResearchBrief, seen: &BTreeSet<String>) {
 }
 
 fn question_schema_note() -> &'static str {
-    r#"Every question must have exactly four distinct options and correct_index 0 to 3. Prefer the structured "visual" field for standard graphs: function_plot with x_range, y_range, series [{"expression":"x^2","label":"y=x^2"}] and markers [{"x":1,"y":1,"label":"(1,1)"}]; number_line with min, max and markers; vectors with vectors [{"dx":2,"dy":3,"label":"v"}]; or bars with bars [{"label":"A","value":3}]. Include only fields for the chosen kind and a one-sentence alt. Use "visual_svg" only for free-form diagrams that do not fit these kinds, as a self-contained SVG with viewBox 0 0 600 360 and a visual_alt. Otherwise use null/empty strings. Use a white background and black text. Never use scripts, external images, or links."#
+    r#"Every question must have exactly four distinct options and correct_index 0 to 3. Prefer the structured "visual" field for standard graphs: function_plot with x_range, y_range, series [{"expression":"x^2","label":"y=x^2"}] and markers [{"x":1,"y":1,"label":"(1,1)"}]; number_line with min, max and markers; vectors with vectors [{"dx":2,"dy":3,"label":"v"}]; or bars with bars [{"label":"A","value":3}]. Include only fields for the chosen kind and a one-sentence alt. Use "visual_svg" only for free-form diagrams that do not fit these kinds, as a self-contained SVG with viewBox 0 0 600 360 and a visual_alt. Otherwise use null/empty strings. Use a white background and black text. Never use scripts, external images, or links. For numeric answers, write every numeric option to three decimal places, rounded to the nearest thousandth, and include units consistently."#
 }
 
 #[async_trait]

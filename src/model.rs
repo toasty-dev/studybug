@@ -290,6 +290,45 @@ impl QuestionSpec {
     }
 }
 
+fn normalize_numeric_options(options: &mut [String]) {
+    let decimals = options.iter().any(|option| {
+        split_numeric(option).is_some_and(|(value, _)| value.fract() != 0.0 || option.contains('.'))
+    });
+    if !decimals {
+        return;
+    }
+    for option in options {
+        if let Some((value, suffix)) = split_numeric(option) {
+            let rounded = if value == 0.0 {
+                "0.000".to_owned()
+            } else {
+                format!("{value:.3}")
+            };
+            *option = format!("{rounded}{suffix}");
+        }
+    }
+}
+
+fn split_numeric(value: &str) -> Option<(f64, String)> {
+    let trimmed = value.trim();
+    let mut end = 0;
+    for (index, character) in trimmed.char_indices() {
+        if character.is_ascii_digit() || matches!(character, '+' | '-' | '.' | 'e' | 'E') {
+            end = index + character.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let number = trimmed[..end].parse::<f64>().ok()?;
+    let suffix = &trimmed[end..];
+    if let Some(first) = suffix.chars().next()
+        && !(first.is_whitespace() || first.is_alphabetic() || matches!(first, '%' | '°'))
+    {
+        return None;
+    }
+    Some((number, suffix.to_owned()))
+}
+
 fn validate_visual(svg: &str, alt: &str) -> Result<()> {
     let svg = svg.trim();
     if svg.is_empty() {
@@ -335,6 +374,7 @@ impl QuestionSpec {
         for option in &mut self.options {
             *option = option.trim().to_owned();
         }
+        normalize_numeric_options(&mut self.options);
         if self.concept.trim().is_empty() {
             concept.clone_into(&mut self.concept);
         }
@@ -1021,6 +1061,28 @@ mod tests {
             ..plan
         };
         assert_eq!(lesson_title_from_plan(&plan), "1-D Kinematics");
+    }
+
+    #[test]
+    fn numeric_options_use_thousandths_when_decimals_are_present() {
+        let mut spec = question();
+        spec.options = vec![
+            "0.33 m".to_owned(),
+            "0.5".to_owned(),
+            "1".to_owned(),
+            "1/3".to_owned(),
+        ];
+        spec.normalize("vectors");
+        assert_eq!(spec.options, ["0.330 m", "0.500", "1.000", "1/3"]);
+        let mut integers = question();
+        integers.options = vec![
+            "1".to_owned(),
+            "2".to_owned(),
+            "3".to_owned(),
+            "4".to_owned(),
+        ];
+        integers.normalize("vectors");
+        assert_eq!(integers.options, ["1", "2", "3", "4"]);
     }
 
     #[test]
