@@ -100,10 +100,52 @@ pub struct QuestionSpec {
     pub hints: Vec<String>,
     #[serde(default = "default_difficulty")]
     pub difficulty: u8,
+    #[serde(default)]
+    pub visual_svg: String,
+    #[serde(default)]
+    pub visual_alt: String,
 }
 
 fn default_difficulty() -> u8 {
     1
+}
+
+fn validate_visual(svg: &str, alt: &str) -> Result<()> {
+    let svg = svg.trim();
+    if svg.is_empty() {
+        return Ok(());
+    }
+    ensure(
+        svg.chars().count() <= 30_000,
+        "the question visual is too large",
+    )?;
+    ensure(
+        svg.starts_with("<svg") && svg.ends_with("</svg>"),
+        "the question visual must be a bare SVG element",
+    )?;
+    let lower = svg.to_ascii_lowercase();
+    for forbidden in [
+        "<script",
+        "<foreignobject",
+        "<iframe",
+        "<image",
+        "javascript:",
+        "onload=",
+        "onerror=",
+        "href=",
+        "url(",
+        "@import",
+    ] {
+        ensure(
+            !lower.contains(forbidden),
+            "the question visual contains unsupported active content",
+        )?;
+    }
+    ensure(
+        alt.chars().count() <= 300,
+        "the question visual description is too long",
+    )?;
+    Ok(())
 }
 
 impl QuestionSpec {
@@ -117,6 +159,8 @@ impl QuestionSpec {
             concept.clone_into(&mut self.concept);
         }
         self.concept = self.concept.trim().to_owned();
+        self.visual_svg = self.visual_svg.trim().to_owned();
+        self.visual_alt = self.visual_alt.trim().to_owned();
         self.difficulty = self.difficulty.clamp(1, 3);
     }
 
@@ -146,6 +190,7 @@ impl QuestionSpec {
             self.hints.len() <= 3,
             "a question can have at most three graduated hints",
         )?;
+        validate_visual(&self.visual_svg, &self.visual_alt)?;
         Ok(())
     }
 
@@ -506,6 +551,37 @@ impl SubjectChoice {
     }
 }
 
+/// A lesson title should name the content, not repeat the learner's situation.
+pub fn lesson_title_from_plan(plan: &LessonPlan) -> String {
+    let title = plan.title.trim();
+    if !title.is_empty() && !looks_like_personal_goal(title) {
+        return title.to_owned();
+    }
+    plan.steps
+        .iter()
+        .map(|step| step.concept.trim())
+        .find(|concept| !concept.is_empty())
+        .unwrap_or(title)
+        .to_owned()
+}
+
+fn looks_like_personal_goal(title: &str) -> bool {
+    let lower = title.to_lowercase();
+    let first = lower.split_whitespace().next().unwrap_or("");
+    matches!(
+        first,
+        "i" | "i'm" | "im" | "i’ve" | "ive" | "my" | "me" | "help" | "struggling" | "behind"
+    ) || lower.contains(" help me")
+        || lower.contains(" i am ")
+        || lower.contains(" i'm ")
+        || lower.contains(" my ")
+        || lower.contains("need to")
+        || lower.contains("want to")
+        || lower.starts_with("ap ")
+        || lower.starts_with("ib ")
+        || lower.starts_with("honors ")
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct LessonState {
@@ -698,7 +774,48 @@ mod tests {
             concept: "vectors".to_owned(),
             hints: vec![],
             difficulty: 1,
+            visual_svg: String::new(),
+            visual_alt: String::new(),
         }
+    }
+
+    #[test]
+    fn question_visual_must_be_safe_svg() {
+        let mut spec = question();
+        spec.visual_svg = "<svg viewBox=\"0 0 600 360\"><text>graph</text></svg>".to_owned();
+        assert!(spec.validate().is_ok());
+        spec.visual_svg = "<svg viewBox=\"0 0 600 360\"><script>alert(1)</script></svg>".to_owned();
+        assert!(spec.validate().is_err());
+    }
+
+    #[test]
+    fn personal_goal_titles_fall_back_to_the_first_concept() {
+        let plan = LessonPlan {
+            title: "I am severly behind in my AP".to_owned(),
+            steps: vec![PlanStep {
+                concept: "1-D Kinematics".to_owned(),
+                depends_on: Vec::new(),
+                objective: "Describe motion".to_owned(),
+                prediction: question(),
+                explanation: "Motion has a direction and a rate.".to_owned(),
+                check: question(),
+                misconceptions: Vec::new(),
+                status: StepStatus::Pending,
+                repairs: 0,
+            }],
+            ..LessonPlan::default()
+        };
+        assert_eq!(lesson_title_from_plan(&plan), "1-D Kinematics");
+        let plan = LessonPlan {
+            title: "1-D Kinematics".to_owned(),
+            ..plan
+        };
+        assert_eq!(lesson_title_from_plan(&plan), "1-D Kinematics");
+        let plan = LessonPlan {
+            title: "AP Physics C: Kinematics".to_owned(),
+            ..plan
+        };
+        assert_eq!(lesson_title_from_plan(&plan), "1-D Kinematics");
     }
 
     #[test]

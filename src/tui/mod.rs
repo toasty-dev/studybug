@@ -206,6 +206,8 @@ mod tests {
             concept: "vectors".to_owned(),
             hints: Vec::new(),
             difficulty: 1,
+            visual_svg: String::new(),
+            visual_alt: String::new(),
         }
     }
 
@@ -370,6 +372,80 @@ mod tests {
         assert!(text.contains("API key file"));
     }
 
+    fn visual_question() -> QuestionSpec {
+        let mut question = sample_question("Which graph shows constant velocity?");
+        question.visual_svg = "<svg viewBox=\"0 0 600 360\"><text>graph</text></svg>".to_owned();
+        question.visual_alt = "A velocity against time graph with a rising line.".to_owned();
+        question
+    }
+
+    fn question_view(question: QuestionSpec) -> SessionView {
+        SessionView {
+            revision: 1,
+            phase: Phase::Practice,
+            title: "1-D Kinematics".to_owned(),
+            subject: "Physics".to_owned(),
+            label: "Practice · 1 of 2".to_owned(),
+            body: "A short explanation of the idea.".to_owned(),
+            question: Some(question),
+            progress: 0.5,
+            hint_available: true,
+            can_finish: true,
+            done: false,
+            has_plan: true,
+            lesson_path: PathBuf::from("/tmp/lesson"),
+            history: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn question_visual_renders_alt_without_image_protocol() {
+        let (mut app, _dir) = fixture();
+        app.tab = Tab::Study;
+        app.view = Some(question_view(visual_question()));
+        let text = screen(&mut app, 120, 40);
+        assert!(text.contains("Diagram"));
+        assert!(text.contains("velocity against time graph"));
+    }
+
+    #[tokio::test]
+    async fn thinking_box_grows_with_its_text() {
+        let (mut app, _dir) = fixture();
+        app.tab = Tab::Study;
+        app.view = Some(question_view(sample_question("Which statement is true?")));
+        app.thinking
+            .set_text("first line\nsecond line\nthird line\nfourth line");
+        let _ = screen(&mut app, 120, 40);
+        let height = app
+            .hitboxes
+            .iter()
+            .find(|hit| matches!(hit.action, Action::Focus(Focus::Thinking)))
+            .map_or(3, |hit| hit.rect.height);
+        assert!(height > 3, "thinking box should grow, got {height}");
+    }
+
+    #[tokio::test]
+    async fn delete_selected_lesson_from_study_tree() {
+        let (mut app, _dir) = fixture();
+        let (subject, _) = app.store.find_or_create_subject("Physics", "").unwrap();
+        let lesson = app
+            .store
+            .create_lesson(&subject, "Learn motion", "1-D Kinematics")
+            .unwrap();
+        let path = app.store.lesson_dir(&lesson);
+        let summary = app.store.list_lessons().unwrap().remove(0);
+        app.tab = Tab::Study;
+        app.tree_rows = vec![TreeRow::Lesson { summary }];
+        app.study_tree_selected = 0;
+        assert!(screen(&mut app, 120, 40).contains("Delete"));
+        key(&mut app, KeyCode::Delete);
+        assert!(app.confirm_delete.is_some());
+        assert!(screen(&mut app, 120, 40).contains("Delete this lesson?"));
+        key(&mut app, KeyCode::Enter);
+        assert!(!path.exists());
+        assert!(app.confirm_delete.is_none());
+    }
+
     #[tokio::test]
     async fn study_intake_and_question_are_rendered_and_clickable() {
         let (mut app, _dir) = fixture();
@@ -402,6 +478,8 @@ mod tests {
                 concept: "foundations".to_owned(),
                 hints: vec!["hint one".to_owned()],
                 difficulty: 1,
+                visual_svg: String::new(),
+                visual_alt: String::new(),
             }),
             progress: 0.5,
             hint_available: true,

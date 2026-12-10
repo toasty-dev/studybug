@@ -237,10 +237,10 @@ impl SessionController {
             measure_summary,
             research,
         };
-        let plan = self.tutor.plan(request).await?;
-        if !plan.title.trim().is_empty() {
-            self.lesson.title.clone_from(&plan.title);
-        }
+        let mut plan = self.tutor.plan(request).await?;
+        let title = crate::model::lesson_title_from_plan(&plan);
+        plan.title.clone_from(&title);
+        self.lesson.title = title;
         self.lesson.next_goals.clone_from(&plan.next_goals);
         self.lesson.plan = Some(plan);
         self.lesson.teach = TeachState::default();
@@ -1450,6 +1450,8 @@ mod tests {
             concept: concept.to_owned(),
             hints: vec!["Look at the invariant.".to_owned()],
             difficulty: 1,
+            visual_svg: String::new(),
+            visual_alt: String::new(),
         }
     }
 

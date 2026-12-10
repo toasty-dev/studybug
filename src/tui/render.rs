@@ -1,5 +1,5 @@
 use super::app::{
-    Action, App, Focus, Hitbox, SettingsField, Tab, TreeRow, VisualCache, VisualMode,
+    Action, App, DeleteTarget, Focus, Hitbox, SettingsField, Tab, TreeRow, VisualCache, VisualMode,
 };
 use super::widgets::{ButtonKind, draw_button, draw_field_label, wrap_styled, wrap_words};
 use crate::graph;
@@ -81,6 +81,9 @@ impl App {
         }
         if self.confirm_finish {
             self.render_confirm(frame, area);
+        }
+        if let Some(target) = self.confirm_delete.clone() {
+            self.render_confirm_delete(frame, area, &target);
         }
         if let Some(error) = self.session_error.clone() {
             self.render_error(frame, area, &error);
@@ -215,14 +218,36 @@ impl App {
     fn render_study_sidebar(&mut self, frame: &mut Frame, area: Rect) {
         let rows =
             Layout::vertical([Constraint::Percentage(57), Constraint::Percentage(43)]).split(area);
+        let can_delete = !self.tree_rows.is_empty() && self.session_tx.is_none();
         let tree_block = Block::new()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(theme::BORDER))
-            .title(Span::styled(" Lessons ", Style::default().fg(theme::MUTED)))
+            .title(Line::from(vec![
+                Span::styled(" Lessons ", Style::default().fg(theme::MUTED)),
+                Span::styled(
+                    " Delete ",
+                    Style::default().fg(if can_delete {
+                        theme::ERROR
+                    } else {
+                        theme::FAINT
+                    }),
+                ),
+            ]))
             .style(Style::default().bg(theme::PANEL));
         let tree_inner = tree_block.inner(rows[0]);
         frame.render_widget(tree_block, rows[0]);
+        if can_delete {
+            self.hitboxes.push(Hitbox {
+                rect: Rect {
+                    x: rows[0].x + 10,
+                    y: rows[0].y,
+                    width: 8,
+                    height: 1,
+                },
+                action: Action::DeleteSelected,
+            });
+        }
         self.study_tree_rect = Some(tree_inner);
         let height = tree_inner.height as usize;
         if height > 0 && !self.tree_rows.is_empty() {
@@ -680,14 +705,31 @@ impl App {
                 })
                 .collect()
         });
+        let visual_height = view.question.as_ref().map_or(0, |question| {
+            self.question_visual_height(question, area.width, area.height)
+        });
         let question_height = if has_question {
             let options_total: usize = option_lines.iter().map(|height| height + 1).sum();
-            u16::try_from(prompt_lines + 2 + options_total).unwrap_or(20)
+            let content = u16::try_from(prompt_lines + 2 + options_total).unwrap_or(20);
+            content
+                .saturating_add(visual_height)
+                .saturating_add(u16::from(visual_height > 0))
         } else {
             0
         };
         let max_question = area.height.saturating_sub(12);
         let question_height = question_height.min(max_question);
+        let thinking_max = area
+            .height
+            .saturating_sub(question_height)
+            .saturating_sub(12)
+            .clamp(3, 12);
+        let thinking_height = if has_question {
+            self.thinking
+                .desired_height(area.width.saturating_sub(2) as usize, thinking_max)
+        } else {
+            3
+        };
         let mut constraints = vec![
             Constraint::Length(1),
             Constraint::Length(1),
@@ -701,7 +743,7 @@ impl App {
         }
         if has_question {
             constraints.push(Constraint::Length(1));
-            constraints.push(Constraint::Length(3));
+            constraints.push(Constraint::Length(thinking_height));
         }
         constraints.push(Constraint::Length(3));
         let chunks = Layout::vertical(constraints).split(area);
@@ -792,6 +834,78 @@ impl App {
         );
     }
 
+    fn question_visual_height(
+        &self,
+        question: &crate::model::QuestionSpec,
+        width: u16,
+        area_height: u16,
+    ) -> u16 {
+        if question.visual_svg.trim().is_empty() {
+            return 0;
+        }
+        if self.image_picker.is_some() {
+            let by_aspect = u16::try_from(u32::from(width) * 9 / 16).unwrap_or(10);
+            by_aspect.clamp(5, 10).min(area_height / 3)
+        } else {
+            4
+        }
+    }
+
+    fn render_question_visual(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        question: &crate::model::QuestionSpec,
+    ) {
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::BORDER))
+            .title(Span::styled(" Diagram ", Style::default().fg(theme::MUTED)))
+            .style(Style::default().bg(theme::PANEL));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width < 4 || inner.height == 0 {
+            return;
+        }
+        if let Some(picker) = self.image_picker.clone() {
+            let key = hash_text(&question.visual_svg);
+            if self
+                .question_visual_cache
+                .as_ref()
+                .is_none_or(|cache| cache.key != key)
+            {
+                match visuals::rasterize(&question.visual_svg) {
+                    Ok(image) => {
+                        let protocol = picker.new_resize_protocol(image);
+                        self.question_visual_cache = Some(VisualCache { key, protocol });
+                        self.question_visual_error = None;
+                    }
+                    Err(error) => {
+                        self.question_visual_cache = None;
+                        self.question_visual_error = Some(format!("{error:#}"));
+                    }
+                }
+            }
+            if let Some(cache) = self.question_visual_cache.as_mut() {
+                frame.render_widget(Block::new().style(Style::default().bg(theme::PANEL)), inner);
+                frame.render_stateful_widget(StatefulImage::default(), inner, &mut cache.protocol);
+                return;
+            }
+        }
+        let text = if let Some(error) = &self.question_visual_error {
+            format!("The diagram could not be rendered.\n{error}")
+        } else if !question.visual_alt.trim().is_empty() {
+            question.visual_alt.clone()
+        } else {
+            "This question has a diagram, but this terminal cannot display images.".to_owned()
+        };
+        frame.render_widget(
+            Paragraph::new(text).style(Style::default().fg(theme::MUTED).bg(theme::PANEL)),
+            inner,
+        );
+    }
+
     fn render_question(
         &mut self,
         frame: &mut Frame,
@@ -805,13 +919,25 @@ impl App {
             return;
         }
         let width = area.width as usize;
+        let visual_height = self.question_visual_height(question, area.width, area.height);
+        let mut y = area.y;
+        if visual_height > 0 {
+            let visual_rect = Rect {
+                x: area.x,
+                y,
+                width: area.width,
+                height: visual_height.min(area.height),
+            };
+            self.render_question_visual(frame, visual_rect, question);
+            y = y.saturating_add(visual_rect.height).saturating_add(1);
+        }
         let prompt_lines = limited_wrap(&question.prompt, width.saturating_sub(4), 4);
         let prompt_height = u16::try_from(prompt_lines.len() + 2).unwrap_or(4);
         let prompt_rect = Rect {
             x: area.x,
-            y: area.y,
+            y,
             width: area.width,
-            height: prompt_height.min(area.height),
+            height: prompt_height.min(area.bottom().saturating_sub(y)),
         };
         let block = Block::new()
             .borders(Borders::ALL)
@@ -834,7 +960,7 @@ impl App {
             .style(Style::default().bg(theme::PANEL)),
             inner,
         );
-        let mut y = area.y.saturating_add(prompt_height).saturating_add(1);
+        let mut y = prompt_rect.bottom().saturating_add(1);
         for (index, option) in question.options.iter().enumerate() {
             if y >= area.bottom() {
                 break;
@@ -2067,6 +2193,74 @@ impl App {
             ButtonKind::Secondary,
             true,
             Action::PickerCancel,
+        );
+    }
+
+    fn render_confirm_delete(&mut self, frame: &mut Frame, area: Rect, target: &DeleteTarget) {
+        let (title, name, detail) = match target {
+            DeleteTarget::Lesson { title, .. } => (
+                " Delete this lesson? ",
+                title.as_str(),
+                "This removes the lesson folder, its answers, and its diagrams. The subject stays.",
+            ),
+            DeleteTarget::Subject { title, .. } => (
+                " Delete this subject? ",
+                title.as_str(),
+                "This removes the subject and every lesson inside it.",
+            ),
+        };
+        let rect = centered(area, area.width.saturating_sub(8).min(66), 10);
+        frame.render_widget(Clear, rect);
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::ERROR))
+            .title(Span::styled(title, Style::default().fg(theme::ERROR)))
+            .style(Style::default().bg(theme::PANEL));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::from(Span::styled(
+                    fit_width(name, inner.width as usize),
+                    Style::default().fg(theme::TEXT),
+                )),
+                Line::from(Span::styled(detail, Style::default().fg(theme::MUTED))),
+            ]),
+            Rect {
+                x: inner.x,
+                y: inner.y + 1,
+                width: inner.width,
+                height: 2,
+            },
+        );
+        let buttons_y = inner.bottom() - 3;
+        let half = inner.width.saturating_sub(1) / 2;
+        self.modal_button(
+            frame,
+            Rect {
+                x: inner.x,
+                y: buttons_y,
+                width: half,
+                height: 3,
+            },
+            "Cancel",
+            ButtonKind::Secondary,
+            true,
+            Action::CancelModal,
+        );
+        self.modal_button(
+            frame,
+            Rect {
+                x: inner.x + half + 1,
+                y: buttons_y,
+                width: inner.width.saturating_sub(half + 1),
+                height: 3,
+            },
+            "Delete",
+            ButtonKind::Danger,
+            true,
+            Action::ConfirmDelete,
         );
     }
 

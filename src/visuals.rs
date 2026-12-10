@@ -341,6 +341,9 @@ pub fn rasterize(svg: &str) -> Result<DynamicImage> {
     if size.width() == 0 || size.height() == 0 {
         anyhow::bail!("the generated SVG has no size");
     }
+    if size.width() > 4096 || size.height() > 4096 {
+        anyhow::bail!("the generated SVG is too large to render");
+    }
     let mut pixmap = resvg::tiny_skia::Pixmap::new(size.width(), size.height())
         .context("allocating the SVG bitmap")?;
     resvg::render(
@@ -458,6 +461,8 @@ mod tests {
             concept: concept.to_owned(),
             hints: Vec::new(),
             difficulty: 1,
+            visual_svg: String::new(),
+            visual_alt: String::new(),
         }
     }
 

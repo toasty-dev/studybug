@@ -101,6 +101,8 @@ pub(super) enum Action {
     Hint,
     Finish,
     ConfirmFinish,
+    DeleteSelected,
+    ConfirmDelete,
     CancelModal,
     NewLesson,
     MorePractice,
@@ -142,6 +144,12 @@ pub(super) enum VisualMode {
 pub(super) struct VisualCache {
     pub key: u64,
     pub protocol: StatefulProtocol,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum DeleteTarget {
+    Lesson { title: String, path: PathBuf },
+    Subject { slug: String, title: String },
 }
 
 #[derive(Clone, Debug)]
@@ -344,6 +352,8 @@ pub(super) struct App {
     pub visual_mode: VisualMode,
     pub visual_cache: Option<VisualCache>,
     pub visual_error: Option<String>,
+    pub question_visual_cache: Option<VisualCache>,
+    pub question_visual_error: Option<String>,
     pub visual_scroll: usize,
     pub map_visual_rect: Option<Rect>,
     pub image_picker: Option<Picker>,
@@ -355,6 +365,7 @@ pub(super) struct App {
     pub reasoning_preview: String,
     pub picker: Option<FilePicker>,
     pub confirm_finish: bool,
+    pub confirm_delete: Option<DeleteTarget>,
     pub hitboxes: Vec<Hitbox>,
     pub modal_hitboxes: Vec<Hitbox>,
     pub slider_rect: Option<Rect>,
@@ -457,6 +468,8 @@ impl App {
             visual_mode: VisualMode::Lesson,
             visual_cache: None,
             visual_error: None,
+            question_visual_cache: None,
+            question_visual_error: None,
             visual_scroll: 0,
             map_visual_rect: None,
             image_picker,
@@ -468,6 +481,7 @@ impl App {
             reasoning_preview: String::new(),
             picker: None,
             confirm_finish: false,
+            confirm_delete: None,
             hitboxes: Vec::new(),
             modal_hitboxes: Vec::new(),
             slider_rect: None,
@@ -616,6 +630,14 @@ impl App {
             }
             return;
         }
+        if self.confirm_delete.is_some() {
+            match key.code {
+                KeyCode::Enter => self.handle_action(Action::ConfirmDelete),
+                KeyCode::Esc => self.confirm_delete = None,
+                _ => {}
+            }
+            return;
+        }
         if self.session_error.is_some() {
             match key.code {
                 KeyCode::Enter => self.handle_action(Action::Retry),
@@ -665,6 +687,10 @@ impl App {
 
         match self.tab {
             Tab::Study => {
+                if key.code == KeyCode::Delete {
+                    self.handle_action(Action::DeleteSelected);
+                    return;
+                }
                 if self.view.is_none() {
                     match key.code {
                         KeyCode::Up => {
@@ -718,6 +744,7 @@ impl App {
                 }
             }
             Tab::Library => match key.code {
+                KeyCode::Delete => self.handle_action(Action::DeleteSelected),
                 KeyCode::Up => self.move_library(-1),
                 KeyCode::Down => self.move_library(1),
                 KeyCode::Enter => {
@@ -841,7 +868,11 @@ impl App {
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.dragging_slider = false;
-                if self.picker.is_some() || self.confirm_finish || self.session_error.is_some() {
+                if self.picker.is_some()
+                    || self.confirm_finish
+                    || self.confirm_delete.is_some()
+                    || self.session_error.is_some()
+                {
                     let point = (mouse.column, mouse.row);
                     if let Some(hit) = self
                         .modal_hitboxes
@@ -1050,8 +1081,11 @@ impl App {
                 self.confirm_finish = false;
                 self.send_command(Command::Finish, "Wrapping up...");
             }
+            Action::DeleteSelected => self.request_delete_selected(),
+            Action::ConfirmDelete => self.confirm_delete_selected(),
             Action::CancelModal => {
                 self.confirm_finish = false;
+                self.confirm_delete = None;
                 self.picker = None;
             }
             Action::NewLesson => {
@@ -1385,6 +1419,59 @@ impl App {
                 self.focus = Focus::None;
             }
             Err(error) => self.toast(format!("Could not load the lesson: {error:#}")),
+        }
+    }
+
+    fn request_delete_selected(&mut self) {
+        if self.session_tx.is_some() {
+            self.toast("Finish or end the current session before deleting.");
+            return;
+        }
+        let index = if self.tab == Tab::Library {
+            self.library_selected
+        } else {
+            self.study_tree_selected
+        };
+        let Some(row) = self.tree_rows.get(index).cloned() else {
+            return;
+        };
+        self.confirm_delete = Some(match row {
+            TreeRow::Subject { slug, title, .. } => DeleteTarget::Subject { slug, title },
+            TreeRow::Lesson { summary } => DeleteTarget::Lesson {
+                title: summary.title,
+                path: summary.path,
+            },
+        });
+    }
+
+    fn confirm_delete_selected(&mut self) {
+        let Some(target) = self.confirm_delete.take() else {
+            return;
+        };
+        let result = match &target {
+            DeleteTarget::Lesson { path, .. } => self.store.delete_lesson(path),
+            DeleteTarget::Subject { slug, .. } => self.store.delete_subject(slug),
+        };
+        match result {
+            Ok(()) => {
+                self.library_preview.clear();
+                self.library_preview_title.clear();
+                if let Err(error) = self.refresh_library() {
+                    self.toast(format!(
+                        "Deleted, but the tree could not refresh: {error:#}"
+                    ));
+                } else {
+                    match target {
+                        DeleteTarget::Lesson { title, .. } => {
+                            self.toast(format!("Deleted lesson {title}."));
+                        }
+                        DeleteTarget::Subject { title, .. } => {
+                            self.toast(format!("Deleted subject {title}."));
+                        }
+                    }
+                }
+            }
+            Err(error) => self.toast(format!("Could not delete: {error:#}")),
         }
     }
 

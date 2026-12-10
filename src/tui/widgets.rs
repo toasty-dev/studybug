@@ -216,6 +216,23 @@ impl TextInput {
         }
     }
 
+    pub fn visual_line_count(&self, width: usize) -> usize {
+        let width = width.max(1);
+        self.text()
+            .split('\n')
+            .map(|line| wrap_plain(line, width).len().max(1))
+            .sum()
+    }
+
+    pub fn desired_height(&self, width: usize, max: u16) -> u16 {
+        let desired = self
+            .visual_line_count(width)
+            .saturating_add(2)
+            .try_into()
+            .unwrap_or(u16::MAX);
+        desired.clamp(3, max.max(3))
+    }
+
     fn display_char(&self, character: char) -> char {
         if self.masked { '•' } else { character }
     }

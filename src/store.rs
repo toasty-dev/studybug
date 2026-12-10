@@ -219,7 +219,7 @@ impl Store {
             suffix += 1;
         }
         let title = if title_hint.trim().is_empty() {
-            title_from_goal(goal)
+            "New lesson".to_owned()
         } else {
             title_hint.trim().to_owned()
         };
@@ -459,6 +459,38 @@ impl Store {
         }
         lessons.sort_by(|a, b| b.updated.cmp(&a.updated));
         Ok(lessons)
+    }
+
+    pub fn delete_lesson(&self, path: &Path) -> Result<()> {
+        let root = self
+            .subjects_dir()
+            .canonicalize()
+            .context("the workspace subjects folder is missing")?;
+        let target = path
+            .canonicalize()
+            .with_context(|| format!("finding {}", path.display()))?;
+        ensure_path_under(&target, &root)?;
+        if !target.join("lesson.json").is_file() {
+            bail!("that folder is not a lesson");
+        }
+        fs::remove_dir_all(&target).with_context(|| format!("deleting {}", target.display()))?;
+        Ok(())
+    }
+
+    pub fn delete_subject(&self, slug: &str) -> Result<()> {
+        let root = self
+            .subjects_dir()
+            .canonicalize()
+            .context("the workspace subjects folder is missing")?;
+        let target = self
+            .subject_dir(slug)
+            .canonicalize()
+            .with_context(|| format!("finding subject {slug}"))?;
+        if target.parent() != Some(root.as_path()) || !target.join("subject.json").is_file() {
+            bail!("that folder is not a subject");
+        }
+        fs::remove_dir_all(&target).with_context(|| format!("deleting {}", target.display()))?;
+        Ok(())
     }
 
     pub fn subject_progress(&self, subject_slug: &str) -> Result<SubjectProgress> {
@@ -907,15 +939,6 @@ pub fn normalize_title(value: &str) -> String {
     out.trim().to_owned()
 }
 
-pub fn title_from_goal(goal: &str) -> String {
-    let words: Vec<&str> = goal.split_whitespace().take(7).collect();
-    if words.is_empty() {
-        "New lesson".to_owned()
-    } else {
-        words.join(" ")
-    }
-}
-
 fn truncate_chars(value: &str, limit: usize) -> String {
     if value.chars().count() <= limit {
         return value.to_owned();
@@ -971,6 +994,14 @@ fn concept_status_label(status: ConceptStatus) -> &'static str {
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T> {
     let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+}
+
+fn ensure_path_under(path: &Path, root: &Path) -> Result<()> {
+    if path.starts_with(root) && path != root {
+        Ok(())
+    } else {
+        bail!("refusing to delete outside the workspace")
+    }
 }
 
 pub fn answer_is_correct(question: &QuestionSpec, chosen_index: usize) -> bool {
@@ -1067,6 +1098,24 @@ mod tests {
         assert_eq!(progress.secure, 1);
         assert_eq!(progress.completed, 1);
         assert_eq!(progress.mastery, 100);
+    }
+
+    #[test]
+    fn deletes_lessons_and_subjects_inside_the_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("workspace")).unwrap();
+        let (subject, _) = store.find_or_create_subject("Physics", "").unwrap();
+        let lesson = store
+            .create_lesson(&subject, "Learn motion", "1-D Kinematics")
+            .unwrap();
+        let lesson_dir = store.lesson_dir(&lesson);
+        store.delete_lesson(&lesson_dir).unwrap();
+        assert!(!lesson_dir.exists());
+        assert_eq!(store.list_lessons().unwrap().len(), 0);
+        assert!(store.delete_lesson(dir.path()).is_err());
+        store.delete_subject(&subject.slug).unwrap();
+        assert!(!store.subject_dir(&subject.slug).exists());
+        assert_eq!(store.list_subjects().unwrap().len(), 0);
     }
 
     #[test]
