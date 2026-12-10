@@ -1,9 +1,12 @@
-use super::app::{Action, App, Focus, Hitbox, SettingsField, Tab, TreeRow};
+use super::app::{
+    Action, App, Focus, Hitbox, SettingsField, Tab, TreeRow, VisualCache, VisualMode,
+};
 use super::widgets::{ButtonKind, draw_button, draw_field_label, wrap_styled, wrap_words};
 use crate::graph;
 use crate::markdown;
 use crate::store::short_time;
 use crate::theme;
+use crate::visuals;
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -12,6 +15,8 @@ use ratatui::widgets::{
     Block, BorderType, Borders, Clear, Gauge, Paragraph, Scrollbar, ScrollbarOrientation,
     ScrollbarState, Sparkline,
 };
+use ratatui_image::StatefulImage;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 impl App {
@@ -23,6 +28,9 @@ impl App {
         self.library_list_rect = None;
         self.review_list_rect = None;
         self.map_list_rect = None;
+        self.map_visual_rect = None;
+        self.study_tree_rect = None;
+        self.study_history_rect = None;
         self.cursor = None;
         let area = frame.area();
         frame.render_widget(
@@ -188,10 +196,184 @@ impl App {
     }
 
     fn render_study(&mut self, frame: &mut Frame, area: Rect) {
+        let chunks = Layout::horizontal([Constraint::Percentage(30), Constraint::Percentage(70)])
+            .split(area);
+        self.render_study_sidebar(frame, chunks[0]);
+        let main = Rect {
+            x: chunks[1].x + 1,
+            y: chunks[1].y,
+            width: chunks[1].width.saturating_sub(1),
+            height: chunks[1].height,
+        };
         if self.view.is_some() {
-            self.render_session(frame, area);
+            self.render_session(frame, main);
         } else {
-            self.render_intake(frame, area);
+            self.render_intake(frame, main);
+        }
+    }
+
+    fn render_study_sidebar(&mut self, frame: &mut Frame, area: Rect) {
+        let rows =
+            Layout::vertical([Constraint::Percentage(57), Constraint::Percentage(43)]).split(area);
+        let tree_block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::BORDER))
+            .title(Span::styled(" Lessons ", Style::default().fg(theme::MUTED)))
+            .style(Style::default().bg(theme::PANEL));
+        let tree_inner = tree_block.inner(rows[0]);
+        frame.render_widget(tree_block, rows[0]);
+        self.study_tree_rect = Some(tree_inner);
+        let height = tree_inner.height as usize;
+        if height > 0 && !self.tree_rows.is_empty() {
+            if self.study_tree_selected < self.study_tree_scroll {
+                self.study_tree_scroll = self.study_tree_selected;
+            } else if self.study_tree_selected >= self.study_tree_scroll + height {
+                self.study_tree_scroll = self.study_tree_selected + 1 - height;
+            }
+        }
+        for (index, row) in self
+            .tree_rows
+            .iter()
+            .enumerate()
+            .skip(self.study_tree_scroll)
+            .take(height)
+        {
+            let y = tree_inner.y + (index - self.study_tree_scroll) as u16;
+            let rect = Rect {
+                x: tree_inner.x,
+                y,
+                width: tree_inner.width,
+                height: 1,
+            };
+            let selected = index == self.study_tree_selected;
+            let background = if selected {
+                theme::SELECTED
+            } else {
+                theme::PANEL
+            };
+            let line = match row {
+                TreeRow::Subject {
+                    title, expanded, ..
+                } => {
+                    let arrow = if *expanded { "▾" } else { "▸" };
+                    Line::from(Span::styled(
+                        fit_width(&format!("{arrow} {title}"), tree_inner.width as usize),
+                        Style::default().fg(if selected { theme::TEXT } else { theme::ACCENT }),
+                    ))
+                }
+                TreeRow::Lesson { summary } => Line::from(Span::styled(
+                    fit_width(&format!("  · {}", summary.title), tree_inner.width as usize),
+                    Style::default().fg(if selected { theme::TEXT } else { theme::MUTED }),
+                )),
+            };
+            frame.render_widget(
+                Paragraph::new(line).style(Style::default().bg(background)),
+                rect,
+            );
+            self.hitboxes.push(Hitbox {
+                rect,
+                action: Action::StudyTreeRow(index),
+            });
+        }
+        if self.tree_rows.is_empty() {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "No lessons yet.",
+                    Style::default().fg(theme::MUTED),
+                )),
+                tree_inner,
+            );
+        }
+
+        let history_block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::BORDER))
+            .title(Span::styled(
+                " This session ",
+                Style::default().fg(theme::MUTED),
+            ))
+            .style(Style::default().bg(theme::PANEL));
+        let history_inner = history_block.inner(rows[1]);
+        frame.render_widget(history_block, rows[1]);
+        self.study_history_rect = Some(history_inner);
+        let Some(view) = &self.view else {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "No active conversation.",
+                    Style::default().fg(theme::FAINT),
+                )),
+                history_inner,
+            );
+            return;
+        };
+        if view.history.is_empty() {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "No answers yet.",
+                    Style::default().fg(theme::FAINT),
+                )),
+                history_inner,
+            );
+            return;
+        }
+        let max_scroll = view.history.len().saturating_sub(1);
+        self.study_history_scroll = self.study_history_scroll.min(max_scroll);
+        let mut y = history_inner.y;
+        let mut index = self.study_history_scroll;
+        while index < view.history.len() && y < history_inner.bottom() {
+            let item = &view.history[index];
+            let stage = match item.stage {
+                crate::model::Stage::Measure => "Measure",
+                crate::model::Stage::Teach => "Teach",
+                crate::model::Stage::Practice => "Practice",
+            };
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    fit_width(
+                        &format!(
+                            "#{} · {stage} · {}% · {}",
+                            item.id,
+                            item.confidence,
+                            if item.correct { "correct" } else { "missed" }
+                        ),
+                        history_inner.width as usize,
+                    ),
+                    Style::default().fg(if item.correct {
+                        theme::SUCCESS
+                    } else {
+                        theme::ERROR
+                    }),
+                )),
+                Rect {
+                    x: history_inner.x,
+                    y,
+                    width: history_inner.width,
+                    height: 1,
+                },
+            );
+            y += 1;
+            if y >= history_inner.bottom() {
+                break;
+            }
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    fit_width(
+                        &format!("  {}", item.prompt.replace('\n', " ")),
+                        history_inner.width as usize,
+                    ),
+                    Style::default().fg(theme::MUTED),
+                )),
+                Rect {
+                    x: history_inner.x,
+                    y,
+                    width: history_inner.width,
+                    height: 1,
+                },
+            );
+            y += 1;
+            index += 1;
         }
     }
 
@@ -220,51 +402,9 @@ impl App {
             },
         );
         y += 2;
-        if y + 14 > area.bottom() {
+        if y + 10 > area.bottom() {
             return;
         }
-        draw_field_label(
-            frame,
-            Rect {
-                x,
-                y,
-                width,
-                height: 1,
-            },
-            "Subject",
-            self.focus == Focus::Subject,
-        );
-        y += 1;
-        self.render_named_input(
-            frame,
-            Focus::Subject,
-            Rect {
-                x,
-                y,
-                width,
-                height: 3,
-            },
-        );
-        if !self.subject_hint.is_empty() {
-            let style = if self.subject_hint.starts_with("Continuing") {
-                Style::default().fg(theme::TEAL)
-            } else {
-                Style::default().fg(theme::MUTED)
-            };
-            frame.render_widget(
-                Paragraph::new(Span::styled(
-                    fit_width(&self.subject_hint, width as usize),
-                    style,
-                )),
-                Rect {
-                    x,
-                    y: y + 3,
-                    width,
-                    height: 1,
-                },
-            );
-        }
-        y += 5;
         draw_field_label(
             frame,
             Rect {
@@ -284,10 +424,12 @@ impl App {
                 x,
                 y,
                 width,
-                height: 5,
+                height: 6,
             },
         );
-        y += 6;
+        y += 7;
+
+        let attach_width = 15;
         draw_field_label(
             frame,
             Rect {
@@ -296,36 +438,148 @@ impl App {
                 width,
                 height: 1,
             },
-            "Existing lesson file",
-            self.focus == Focus::ImportPath,
+            "Attachments",
+            false,
         );
+        let attach_rect = Rect {
+            x: x + width - attach_width,
+            y,
+            width: attach_width,
+            height: 1,
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                " + Attach files ",
+                Style::default().fg(theme::TEAL).bg(theme::PANEL_RAISED),
+            )),
+            attach_rect,
+        );
+        self.hitboxes.push(Hitbox {
+            rect: attach_rect,
+            action: Action::AttachFiles,
+        });
         y += 1;
-        let browse_width = 17;
-        let input_width = width.saturating_sub(browse_width + 1);
-        self.render_named_input(
-            frame,
-            Focus::ImportPath,
+        if self.attachments.is_empty() {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "No files attached.",
+                    Style::default().fg(theme::FAINT),
+                )),
+                Rect {
+                    x,
+                    y,
+                    width,
+                    height: 1,
+                },
+            );
+            y += 1;
+        } else {
+            let max_rows = usize::from(area.bottom().saturating_sub(y).saturating_sub(7)).min(12);
+            for (index, path) in self.attachments.iter().take(max_rows).enumerate() {
+                let row = Rect {
+                    x,
+                    y,
+                    width,
+                    height: 1,
+                };
+                let name = path.file_name().map_or_else(
+                    || path.display().to_string(),
+                    |name| name.to_string_lossy().to_string(),
+                );
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        fit_width(&format!("  {name}"), width.saturating_sub(4) as usize),
+                        Style::default().fg(theme::TEXT).bg(theme::PANEL),
+                    )),
+                    row,
+                );
+                let remove = Rect {
+                    x: x + width - 3,
+                    y,
+                    width: 3,
+                    height: 1,
+                };
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        " x ",
+                        Style::default().fg(theme::ERROR).bg(theme::PANEL_RAISED),
+                    )),
+                    remove,
+                );
+                self.hitboxes.push(Hitbox {
+                    rect: remove,
+                    action: Action::RemoveAttachment(index),
+                });
+                y += 1;
+            }
+            if self.attachments.len() > max_rows {
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        format!("  +{} more", self.attachments.len() - max_rows),
+                        Style::default().fg(theme::MUTED),
+                    )),
+                    Rect {
+                        x,
+                        y,
+                        width,
+                        height: 1,
+                    },
+                );
+                y += 1;
+            }
+        }
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                "Attached material shapes the plan and pace.",
+                Style::default().fg(theme::FAINT),
+            )),
             Rect {
                 x,
                 y,
-                width: input_width,
-                height: 3,
+                width,
+                height: 1,
             },
         );
-        self.button(
-            frame,
+        y += 2;
+
+        let subject_line = if let Some(subject) = &self.subject_override {
+            format!("Subject: {subject}")
+        } else {
+            "Subject: chosen from your goal".to_owned()
+        };
+        frame.render_widget(
+            Paragraph::new(Span::styled(
+                fit_width(&subject_line, width.saturating_sub(10) as usize),
+                Style::default().fg(theme::ACCENT_SOFT),
+            )),
             Rect {
-                x: x + input_width + 1,
+                x,
                 y,
-                width: browse_width,
-                height: 3,
+                width: width.saturating_sub(10),
+                height: 1,
             },
-            "Browse",
-            ButtonKind::Secondary,
-            true,
-            Action::BrowseImport,
         );
-        y += 5;
+        if self.subject_override.is_some() {
+            let clear = Rect {
+                x: x + width - 8,
+                y,
+                width: 8,
+                height: 1,
+            };
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    " clear ",
+                    Style::default().fg(theme::MUTED).bg(theme::PANEL_RAISED),
+                )),
+                clear,
+            );
+            self.hitboxes.push(Hitbox {
+                rect: clear,
+                action: Action::ClearSubjectOverride,
+            });
+        }
+        y += 2;
+
         let start_enabled = self.tutor.is_some();
         self.button(
             frame,
@@ -346,10 +600,11 @@ impl App {
             width: width.saturating_sub(28),
             height: 1,
         };
-        if let Some(provider) = self
-            .config
-            .active()
-            .filter(|provider| provider.is_configured())
+        if self.tutor.is_some()
+            && let Some(provider) = self
+                .config
+                .active()
+                .filter(|provider| provider.is_configured())
         {
             frame.render_widget(
                 Paragraph::new(Span::styled(
@@ -390,62 +645,6 @@ impl App {
                 );
             }
         }
-        y += 5;
-        if y + 2 < area.bottom() && !self.reviews.is_empty() {
-            let rows = self.reviews.iter().take(3).collect::<Vec<_>>();
-            let height = rows.len() as u16 + 2;
-            if y + height <= area.bottom() {
-                let block = Block::new()
-                    .borders(Borders::ALL)
-                    .border_type(BorderType::Rounded)
-                    .border_style(Style::default().fg(theme::BORDER))
-                    .title(Span::styled(
-                        " Recent sessions ",
-                        Style::default().fg(theme::MUTED),
-                    ))
-                    .style(Style::default().bg(theme::PANEL));
-                let inner = block.inner(Rect {
-                    x,
-                    y,
-                    width,
-                    height,
-                });
-                frame.render_widget(
-                    block,
-                    Rect {
-                        x,
-                        y,
-                        width,
-                        height,
-                    },
-                );
-                for (index, summary) in rows.iter().enumerate() {
-                    let row = Rect {
-                        x: inner.x,
-                        y: inner.y + index as u16,
-                        width: inner.width,
-                        height: 1,
-                    };
-                    let text = format!(
-                        "{} · {} · {}",
-                        short_time(&summary.updated).split(' ').next().unwrap_or(""),
-                        summary.subject_title,
-                        summary.title
-                    );
-                    frame.render_widget(
-                        Paragraph::new(Span::styled(
-                            fit_width(&text, row.width as usize),
-                            Style::default().fg(theme::TEXT).bg(theme::PANEL),
-                        )),
-                        row,
-                    );
-                    self.hitboxes.push(Hitbox {
-                        rect: row,
-                        action: Action::OpenLesson(summary.path.clone()),
-                    });
-                }
-            }
-        }
     }
 
     fn render_session(&mut self, frame: &mut Frame, area: Rect) {
@@ -466,7 +665,7 @@ impl App {
         let prompt_lines = view.question.as_ref().map_or(0, |question| {
             limited_wrap(&question.prompt, area.width.saturating_sub(4) as usize, 4).len()
         });
-        let option_lines: Vec<usize> = view.question.as_ref().map_or_default(|question| {
+        let option_lines: Vec<usize> = view.question.as_ref().map_or_else(Vec::new, |question| {
             question
                 .options
                 .iter()
@@ -1292,33 +1491,30 @@ impl App {
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(theme::BORDER))
             .title(Span::styled(
-                " Subject links ",
+                " Visual map ",
                 Style::default().fg(theme::MUTED),
             ))
             .style(Style::default().bg(theme::PANEL));
         let inner_right = right_block.inner(right);
         frame.render_widget(right_block, right);
-        let buttons_height = 3_u16;
-        if inner_right.height > buttons_height + 1 {
-            let body = Rect {
-                x: inner_right.x,
-                y: inner_right.y,
-                width: inner_right.width,
-                height: inner_right.height - buttons_height - 1,
-            };
+        if inner_right.height > 8 {
+            let rows = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Percentage(55),
+                Constraint::Min(5),
+                Constraint::Length(3),
+            ])
+            .split(inner_right);
+            self.render_visual_modes(frame, rows[0]);
+            self.render_map_visual(frame, rows[1]);
             render_markdown_scrolled(
                 frame,
-                body,
+                rows[2],
                 &self.map_detail,
                 &mut self.map_scroll,
                 theme::PANEL,
             );
-            let buttons = Rect {
-                x: inner_right.x,
-                y: inner_right.bottom() - buttons_height,
-                width: inner_right.width,
-                height: buttons_height,
-            };
+            let buttons = rows[3];
             let half = buttons.width.saturating_sub(1) / 2;
             self.button(
                 frame,
@@ -1346,6 +1542,141 @@ impl App {
                 true,
                 Action::RefreshMap,
             );
+        }
+    }
+
+    fn render_visual_modes(&mut self, frame: &mut Frame, area: Rect) {
+        let chips = [
+            (" Lesson flow ", VisualMode::Lesson),
+            (" Subject graph ", VisualMode::Subjects),
+        ];
+        let mut x = area.x;
+        for (label, mode) in chips {
+            let width = u16::try_from(label.chars().count()).unwrap_or(1);
+            if x + width > area.right() {
+                break;
+            }
+            let rect = Rect {
+                x,
+                y: area.y,
+                width,
+                height: 1,
+            };
+            let style = if self.visual_mode == mode {
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .bg(theme::SELECTED)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(theme::TEAL).bg(theme::PANEL)
+            };
+            frame.render_widget(Paragraph::new(Span::styled(label, style)), rect);
+            self.hitboxes.push(Hitbox {
+                rect,
+                action: Action::VisualMode(mode),
+            });
+            x = x.saturating_add(width + 1);
+        }
+        if let Some(picker) = &self.image_picker {
+            let mode = format!("{:?}", picker.protocol_type()).to_lowercase();
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    format!("{mode} images"),
+                    Style::default().fg(theme::FAINT),
+                ))
+                .alignment(Alignment::Right),
+                area,
+            );
+        }
+    }
+
+    fn render_map_visual(&mut self, frame: &mut Frame, area: Rect) {
+        self.map_visual_rect = Some(area);
+        let title = match self.visual_mode {
+            VisualMode::Lesson => "Lesson flow",
+            VisualMode::Subjects => "Subject graph",
+        };
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::BORDER))
+            .title(Span::styled(
+                format!(" {title} "),
+                Style::default().fg(theme::MUTED),
+            ))
+            .style(Style::default().bg(theme::PANEL));
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+        if inner.width < 4 || inner.height < 3 {
+            return;
+        }
+        if let Some(picker) = self.image_picker.clone()
+            && let Some(svg) = self.visual_svg()
+        {
+            let key = hash_text(&svg);
+            if self
+                .visual_cache
+                .as_ref()
+                .is_none_or(|cache| cache.key != key)
+            {
+                match visuals::rasterize(&svg) {
+                    Ok(image) => {
+                        let protocol = picker.new_resize_protocol(image);
+                        self.visual_cache = Some(VisualCache { key, protocol });
+                        self.visual_error = None;
+                    }
+                    Err(error) => {
+                        self.visual_cache = None;
+                        self.visual_error = Some(format!("{error:#}"));
+                    }
+                }
+            }
+            if let Some(cache) = self.visual_cache.as_mut() {
+                frame.render_widget(Block::new().style(Style::default().bg(theme::PANEL)), inner);
+                frame.render_stateful_widget(StatefulImage::default(), inner, &mut cache.protocol);
+                return;
+            }
+        }
+        let text = if let Some(error) = &self.visual_error {
+            format!("The diagram could not be rendered.\n\n{error}")
+        } else {
+            self.visual_ascii()
+        };
+        let scroll = u16::try_from(self.visual_scroll).unwrap_or(u16::MAX);
+        frame.render_widget(
+            Paragraph::new(text)
+                .scroll((scroll, 0))
+                .style(Style::default().bg(theme::PANEL)),
+            inner,
+        );
+    }
+
+    fn visual_svg(&self) -> Option<String> {
+        match self.visual_mode {
+            VisualMode::Lesson => self.map_lesson.as_ref().map(visuals::lesson_flow_svg),
+            VisualMode::Subjects => Some(visuals::subject_graph_svg(
+                &self.graph,
+                self.graph
+                    .nodes
+                    .get(self.map_selected)
+                    .map(|node| node.slug.as_str()),
+            )),
+        }
+    }
+
+    fn visual_ascii(&self) -> String {
+        match self.visual_mode {
+            VisualMode::Lesson => self.map_lesson.as_ref().map_or_else(
+                || "No lesson plan yet. Finish measuring to build the lesson flow.".to_owned(),
+                visuals::lesson_flow_ascii,
+            ),
+            VisualMode::Subjects => visuals::subject_graph_ascii(
+                &self.graph,
+                self.graph
+                    .nodes
+                    .get(self.map_selected)
+                    .map(|node| node.slug.as_str()),
+            ),
         }
     }
 
@@ -1897,9 +2228,7 @@ impl App {
     fn render_named_input(&mut self, frame: &mut Frame, focus: Focus, rect: Rect) {
         let focused = self.focus == focus;
         let cursor = match focus {
-            Focus::Subject => self.subject.render(frame, rect, focused),
             Focus::Goal => self.goal.render(frame, rect, focused),
-            Focus::ImportPath => self.import_path.render(frame, rect, focused),
             Focus::Thinking => self.thinking.render(frame, rect, focused),
             Focus::Setting(field) => self.settings.field_mut(field).render(frame, rect, focused),
             Focus::None => None,
@@ -1942,6 +2271,12 @@ impl App {
             self.modal_hitboxes.push(Hitbox { rect, action });
         }
     }
+}
+
+fn hash_text(value: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
 }
 
 fn centered(area: Rect, width: u16, height: u16) -> Rect {

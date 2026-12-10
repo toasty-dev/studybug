@@ -21,9 +21,10 @@ struct Cli {
 enum Commands {
     /// Open the terminal interface.
     Tui,
-    /// Open the terminal interface with an existing lesson file selected.
+    /// Open the terminal interface with one or more lesson files attached.
     Import {
-        path: PathBuf,
+        #[arg(required = true, num_args = 1..)]
+        paths: Vec<PathBuf>,
         #[arg(long)]
         subject: Option<String>,
         #[arg(long)]
@@ -73,15 +74,21 @@ async fn run(cli: Cli) -> Result<()> {
     match cli.command.unwrap_or(Commands::Tui) {
         Commands::Tui => crate::tui::run(StartOptions::default()).await,
         Commands::Import {
-            path,
+            paths,
             subject,
             goal,
         } => {
-            let path = expand_tilde(&path.display().to_string());
-            crate::import::read_lesson_file(&path)
-                .context("the selected lesson file could not be read")?;
+            let paths = paths
+                .into_iter()
+                .map(|path| expand_tilde(&path.display().to_string()))
+                .collect::<Vec<_>>();
+            for path in &paths {
+                crate::import::read_lesson_file(path).with_context(|| {
+                    format!("the lesson file {} could not be read", path.display())
+                })?;
+            }
             crate::tui::run(StartOptions {
-                import_path: Some(path),
+                import_paths: paths,
                 subject,
                 goal,
             })
@@ -209,6 +216,20 @@ async fn doctor(live: bool) -> Result<()> {
         }
         None => println!("provider    (not configured)"),
     }
+    let images = if std::env::var("KITTY_PID").is_ok()
+        || std::env::var("KITTY_WINDOW_ID").is_ok()
+        || std::env::var("KITTY_INSTALLATION_DIR").is_ok()
+    {
+        "kitty"
+    } else if std::env::var("TERM_PROGRAM")
+        .is_ok_and(|value| value.eq_ignore_ascii_case("iTerm.app"))
+        || std::env::var("LC_TERMINAL").is_ok_and(|value| value.eq_ignore_ascii_case("iTerm2"))
+    {
+        "iterm2"
+    } else {
+        "text fallback"
+    };
+    println!("diagrams    {images}");
     let mcp = config.enabled_mcp();
     println!(
         "mcp         {} enabled{}",
@@ -262,11 +283,11 @@ mod tests {
             Cli::try_parse_from(["studybug", "import", "lesson.md", "--subject", "Math"]).unwrap();
         match cli.command {
             Some(Commands::Import {
-                path,
+                paths,
                 subject,
                 goal,
             }) => {
-                assert_eq!(path, PathBuf::from("lesson.md"));
+                assert_eq!(paths, vec![PathBuf::from("lesson.md")]);
                 assert_eq!(subject.as_deref(), Some("Math"));
                 assert!(goal.is_none());
             }

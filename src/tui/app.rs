@@ -1,18 +1,20 @@
-use crate::agents::{LlmTutor, Tutor};
+use crate::agents::{LlmTutor, SubjectRequest, Tutor};
 use crate::config::{Config, Paths, ProviderConfig, ResolvedProvider, Secrets};
 use crate::graph::{self, SubjectGraph};
 use crate::import::read_lesson_file;
 use crate::llm::LlmClient;
-use crate::model::{AnswerStats, LessonSummary, Phase};
+use crate::model::{AnswerStats, LessonState, LessonSummary, Phase, SubjectChoice};
 use crate::session::{Command, SessionEvent, SessionView, spawn_session};
 use crate::store::{Store, short_time};
 use crate::text::PushFormat;
-use crate::tui::widgets::{FilePicker, TextInput};
+use crate::tui::widgets::{FilePicker, TextInput, supported_lesson_file};
 use anyhow::{Context, Result, bail};
 use ratatui::crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use ratatui::layout::Rect;
+use ratatui_image::picker::Picker;
+use ratatui_image::protocol::StatefulProtocol;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -78,9 +80,7 @@ impl SettingsField {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Focus {
     None,
-    Subject,
     Goal,
-    ImportPath,
     Thinking,
     Setting(SettingsField),
 }
@@ -105,20 +105,23 @@ pub(super) enum Action {
     NewLesson,
     MorePractice,
     StartLesson,
-    BrowseImport,
+    AttachFiles,
+    RemoveAttachment(usize),
+    ClearSubjectOverride,
     OpenSettings,
     SettingsSave,
     SettingsTest,
     SettingsClearKey,
     LoadProvider(String),
+    VisualMode(VisualMode),
     TreeRow(usize),
+    StudyTreeRow(usize),
     ReviewRow(usize),
     MapRow(usize),
     ResumeLibrary,
     StudyLibrary,
     StudyMapSubject,
     ResumeReview,
-    OpenLesson(PathBuf),
     RefreshLibrary,
     RefreshReview,
     RefreshMap,
@@ -127,6 +130,18 @@ pub(super) enum Action {
     PickerCancel,
     Retry,
     DismissError,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum VisualMode {
+    #[default]
+    Lesson,
+    Subjects,
+}
+
+pub(super) struct VisualCache {
+    pub key: u64,
+    pub protocol: StatefulProtocol,
 }
 
 #[derive(Clone, Debug)]
@@ -260,12 +275,18 @@ impl SettingsForm {
 pub(super) enum UiEvent {
     Input(ratatui::crossterm::event::Event),
     Session(SessionEvent),
+    SubjectChosen(std::result::Result<SubjectChoice, String>),
     TestResult(std::result::Result<String, String>),
+}
+
+pub(super) struct PendingStart {
+    pub goal: String,
+    pub attachments: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct StartOptions {
-    pub import_path: Option<PathBuf>,
+    pub import_paths: Vec<PathBuf>,
     pub subject: Option<String>,
     pub goal: Option<String>,
 }
@@ -280,10 +301,10 @@ pub(super) struct App {
     pub session_events_tx: mpsc::Sender<SessionEvent>,
     pub tab: Tab,
     pub focus: Focus,
-    pub subject: TextInput,
     pub goal: TextInput,
-    pub import_path: TextInput,
-    pub subject_hint: String,
+    pub attachments: Vec<PathBuf>,
+    pub subject_override: Option<String>,
+    pub pending_start: Option<PendingStart>,
     pub session_tx: Option<mpsc::Sender<Command>>,
     pub view: Option<SessionView>,
     pub busy: bool,
@@ -298,6 +319,11 @@ pub(super) struct App {
     pub spinner: usize,
     pub tree_rows: Vec<TreeRow>,
     pub expanded: BTreeSet<String>,
+    pub study_tree_selected: usize,
+    pub study_tree_scroll: usize,
+    pub study_history_scroll: usize,
+    pub study_tree_rect: Option<Rect>,
+    pub study_history_rect: Option<Rect>,
     pub known_subjects: BTreeSet<String>,
     pub library_selected: usize,
     pub library_list_scroll: usize,
@@ -314,6 +340,13 @@ pub(super) struct App {
     pub map_selected: usize,
     pub map_detail: String,
     pub map_scroll: usize,
+    pub map_lesson: Option<LessonState>,
+    pub visual_mode: VisualMode,
+    pub visual_cache: Option<VisualCache>,
+    pub visual_error: Option<String>,
+    pub visual_scroll: usize,
+    pub map_visual_rect: Option<Rect>,
+    pub image_picker: Option<Picker>,
     pub settings: SettingsForm,
     pub settings_status: String,
     pub settings_ok: bool,
@@ -343,6 +376,7 @@ impl App {
         secrets: Secrets,
         ui_tx: mpsc::Sender<UiEvent>,
         start: StartOptions,
+        image_picker: Option<Picker>,
     ) -> Result<Self> {
         let store = Store::new(&config.workspace)?;
         let tutor_result = build_tutor(&config, &secrets);
@@ -360,17 +394,10 @@ impl App {
                 }
             }
         });
-        let mut subject = TextInput::single("subject");
-        if let Some(value) = start.subject {
-            subject.set_text(&value);
-        }
-        let mut goal = TextInput::multiline("What do you want to understand?");
+        let mut goal =
+            TextInput::multiline("What do you want to understand? Drop lesson files here.");
         if let Some(value) = start.goal {
             goal.set_text(&value);
-        }
-        let mut import_path = TextInput::single("path to an existing lesson (optional)");
-        if let Some(path) = start.import_path {
-            import_path.set_text(&path.display().to_string());
         }
         let tab = if tutor.is_some() {
             Tab::Study
@@ -387,10 +414,10 @@ impl App {
             session_events_tx,
             tab,
             focus: Focus::None,
-            subject,
             goal,
-            import_path,
-            subject_hint: String::new(),
+            attachments: start.import_paths,
+            subject_override: start.subject,
+            pending_start: None,
             session_tx: None,
             view: None,
             busy: false,
@@ -405,6 +432,11 @@ impl App {
             spinner: 0,
             tree_rows: Vec::new(),
             expanded: BTreeSet::new(),
+            study_tree_selected: 0,
+            study_tree_scroll: 0,
+            study_history_scroll: 0,
+            study_tree_rect: None,
+            study_history_rect: None,
             known_subjects: BTreeSet::new(),
             library_selected: 0,
             library_list_scroll: 0,
@@ -421,6 +453,13 @@ impl App {
             map_selected: 0,
             map_detail: String::new(),
             map_scroll: 0,
+            map_lesson: None,
+            visual_mode: VisualMode::Lesson,
+            visual_cache: None,
+            visual_error: None,
+            visual_scroll: 0,
+            map_visual_rect: None,
+            image_picker,
             settings,
             settings_status,
             settings_ok,
@@ -442,7 +481,6 @@ impl App {
             toast: None,
             quit: false,
         };
-        app.update_subject_hint();
         app.refresh_library().ok();
         app.refresh_review().ok();
         app.refresh_map().ok();
@@ -464,6 +502,29 @@ impl App {
             }
             UiEvent::Input(_) => {}
             UiEvent::Session(event) => self.handle_session_event(event),
+            UiEvent::SubjectChosen(result) => {
+                self.busy = false;
+                let Some(pending) = self.pending_start.take() else {
+                    return;
+                };
+                match result {
+                    Ok(choice) => {
+                        if let Err(error) =
+                            self.finish_start(&choice.subject, &choice.reason, &pending)
+                        {
+                            self.toast(format!("Could not start the lesson: {error:#}"));
+                        }
+                    }
+                    Err(error) => {
+                        let fallback = fallback_subject(&pending.goal);
+                        self.toast(format!("Subject selection failed; using {fallback}."));
+                        let _ = error;
+                        if let Err(error) = self.finish_start(&fallback, "", &pending) {
+                            self.toast(format!("Could not start the lesson: {error:#}"));
+                        }
+                    }
+                }
+            }
             UiEvent::TestResult(result) => {
                 self.busy = false;
                 match result {
@@ -579,24 +640,8 @@ impl App {
         }
 
         match self.focus {
-            Focus::Subject => {
-                if key.code == KeyCode::Enter {
-                    self.cycle_focus(true);
-                } else if self.subject.handle_key(key) {
-                    self.update_subject_hint();
-                }
-                return;
-            }
             Focus::Goal => {
                 self.goal.handle_key(key);
-                return;
-            }
-            Focus::ImportPath => {
-                if key.code == KeyCode::Enter {
-                    self.cycle_focus(true);
-                } else {
-                    self.import_path.handle_key(key);
-                }
                 return;
             }
             Focus::Thinking => {
@@ -620,6 +665,23 @@ impl App {
 
         match self.tab {
             Tab::Study => {
+                if self.view.is_none() {
+                    match key.code {
+                        KeyCode::Up => {
+                            self.study_tree_selected = self.study_tree_selected.saturating_sub(1);
+                        }
+                        KeyCode::Down => {
+                            if self.study_tree_selected + 1 < self.tree_rows.len() {
+                                self.study_tree_selected += 1;
+                            }
+                        }
+                        KeyCode::Enter => {
+                            self.select_study_tree_row(self.study_tree_selected);
+                        }
+                        _ => {}
+                    }
+                    return;
+                }
                 if let Some(view) = &self.view {
                     let has_question = view.question.is_some();
                     if let KeyCode::Char(character) = key.code
@@ -697,19 +759,50 @@ impl App {
     }
 
     fn handle_paste(&mut self, text: &str) {
+        if self.tab == Tab::Study && self.session_tx.is_none() && self.attach_pasted_files(text) {
+            return;
+        }
         match self.focus {
-            Focus::Subject => {
-                self.subject.insert_str(text);
-                self.update_subject_hint();
-            }
             Focus::Goal => self.goal.insert_str(text),
-            Focus::ImportPath => {
-                self.import_path.insert_str(text);
-            }
             Focus::Thinking => self.thinking.insert_str(text),
             Focus::Setting(field) => self.settings.field_mut(field).insert_str(text),
             Focus::None => {}
         }
+    }
+
+    fn attach_pasted_files(&mut self, text: &str) -> bool {
+        let paths = parse_dropped_paths(text);
+        if paths.is_empty() {
+            return false;
+        }
+        let mut added = 0;
+        for path in paths {
+            if self.add_attachment(&path) {
+                added += 1;
+            }
+        }
+        if added == 0 {
+            return false;
+        }
+        self.toast(format!("Attached {added} file(s)."));
+        true
+    }
+
+    fn add_attachment(&mut self, path: &Path) -> bool {
+        let path = expand_tilde(&path.display().to_string());
+        if !path.is_file() || !supported_lesson_file(&path) {
+            self.toast(format!("Unsupported file: {}", path.display()));
+            return false;
+        }
+        if self.attachments.iter().any(|existing| existing == &path) {
+            return false;
+        }
+        if self.attachments.len() >= 12 {
+            self.toast("At most 12 files can be attached.");
+            return false;
+        }
+        self.attachments.push(path);
+        true
     }
 
     fn handle_picker_key(&mut self, key: KeyEvent) {
@@ -733,9 +826,10 @@ impl App {
             KeyCode::Enter => {
                 let selection = picker.enter_current();
                 if let Some(path) = selection {
-                    self.import_path.set_text(&path.display().to_string());
                     self.picker = None;
-                    self.toast("Lesson file selected.");
+                    if self.add_attachment(&path) {
+                        self.toast("File attached.");
+                    }
                 }
             }
             _ => {}
@@ -820,7 +914,23 @@ impl App {
         let step = if direction < 0 { -3 } else { 3 };
         match self.tab {
             Tab::Study if self.view.is_some() => {
-                self.body_scroll = scroll_by(self.body_scroll, step);
+                if self
+                    .study_history_rect
+                    .is_some_and(|rect| contains(rect, self.mouse_pos))
+                {
+                    self.study_history_scroll = scroll_by(self.study_history_scroll, step);
+                } else if self
+                    .study_tree_rect
+                    .is_some_and(|rect| contains(rect, self.mouse_pos))
+                {
+                    self.study_tree_selected = move_index(
+                        self.study_tree_selected,
+                        self.tree_rows.len(),
+                        if direction < 0 { -1 } else { 1 },
+                    );
+                } else {
+                    self.body_scroll = scroll_by(self.body_scroll, step);
+                }
             }
             Tab::Library => {
                 if self
@@ -848,6 +958,12 @@ impl App {
                     .is_some_and(|rect| contains(rect, self.mouse_pos))
                 {
                     self.move_map(if direction < 0 { -1 } else { 1 });
+                } else if self
+                    .map_visual_rect
+                    .is_some_and(|rect| contains(rect, self.mouse_pos))
+                    && self.image_picker.is_none()
+                {
+                    self.visual_scroll = scroll_by(self.visual_scroll, step);
                 } else {
                     self.map_scroll = scroll_by(self.map_scroll, step);
                 }
@@ -855,7 +971,18 @@ impl App {
             Tab::Settings => {
                 self.settings_scroll = scroll_by(self.settings_scroll, step * 2);
             }
-            Tab::Study => {}
+            Tab::Study => {
+                if self
+                    .study_tree_rect
+                    .is_some_and(|rect| contains(rect, self.mouse_pos))
+                {
+                    self.study_tree_selected = move_index(
+                        self.study_tree_selected,
+                        self.tree_rows.len(),
+                        if direction < 0 { -1 } else { 1 },
+                    );
+                }
+            }
         }
     }
 
@@ -936,7 +1063,9 @@ impl App {
                 self.thinking.clear();
                 self.hint_text = None;
                 self.goal.clear();
-                self.import_path.clear();
+                self.attachments.clear();
+                self.subject_override = None;
+                self.pending_start = None;
                 self.tab = Tab::Study;
                 self.focus = Focus::Goal;
                 self.refresh_library().ok();
@@ -945,20 +1074,24 @@ impl App {
                 self.send_command(Command::MorePractice, "Building a fresh practice set...");
             }
             Action::StartLesson => self.start_new_lesson(),
-            Action::BrowseImport => {
-                let start = self.import_path.text().trim().to_owned();
-                let start = if start.is_empty() {
-                    dirs::home_dir().unwrap_or_else(|| PathBuf::from("."))
-                } else {
-                    let path = expand_tilde(&start);
-                    if path.is_dir() {
-                        path
-                    } else {
-                        path.parent()
-                            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-                    }
-                };
+            Action::AttachFiles => {
+                let start = self
+                    .attachments
+                    .last()
+                    .and_then(|path| path.parent())
+                    .map_or_else(
+                        || dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
+                        Path::to_path_buf,
+                    );
                 self.picker = Some(FilePicker::new(&start));
+            }
+            Action::RemoveAttachment(index) => {
+                if index < self.attachments.len() {
+                    self.attachments.remove(index);
+                }
+            }
+            Action::ClearSubjectOverride => {
+                self.subject_override = None;
             }
             Action::OpenSettings => {
                 self.tab = Tab::Settings;
@@ -967,6 +1100,12 @@ impl App {
             Action::SettingsSave => self.save_settings(),
             Action::SettingsTest => self.test_connection(),
             Action::SettingsClearKey => self.clear_stored_key(),
+            Action::VisualMode(mode) => {
+                self.visual_mode = mode;
+                self.visual_cache = None;
+                self.visual_error = None;
+                self.visual_scroll = 0;
+            }
             Action::LoadProvider(name) => {
                 if let Some(provider) = self.config.providers.get(&name).cloned() {
                     self.settings.provider.set_text(&name);
@@ -983,6 +1122,7 @@ impl App {
                     self.settings_status = format!("Loaded provider {name}.");
                 }
             }
+            Action::StudyTreeRow(index) => self.select_study_tree_row(index),
             Action::TreeRow(index) => {
                 if let Err(error) = self.select_tree_row(index) {
                     self.toast(format!("Could not open that item: {error:#}"));
@@ -1004,8 +1144,7 @@ impl App {
                         TreeRow::Lesson { summary } => Some(summary.subject_title.clone()),
                     };
                     if let Some(title) = title {
-                        self.subject.set_text(&title);
-                        self.update_subject_hint();
+                        self.subject_override = Some(title);
                         self.tab = Tab::Study;
                         self.focus = Focus::Goal;
                     }
@@ -1013,8 +1152,7 @@ impl App {
             }
             Action::StudyMapSubject => {
                 if let Some(node) = self.graph.nodes.get(self.map_selected) {
-                    self.subject.set_text(&node.title);
-                    self.update_subject_hint();
+                    self.subject_override = Some(node.title.clone());
                     self.tab = Tab::Study;
                     self.focus = Focus::Goal;
                 }
@@ -1025,7 +1163,6 @@ impl App {
                     self.resume_lesson(&path);
                 }
             }
-            Action::OpenLesson(path) => self.resume_lesson(&path),
             Action::RefreshLibrary => {
                 if let Err(error) = self.refresh_library() {
                     self.toast(format!("Could not refresh the library: {error:#}"));
@@ -1054,9 +1191,11 @@ impl App {
                     && let Some(entry) = picker.current()
                     && !entry.is_dir
                 {
-                    self.import_path.set_text(&entry.path.display().to_string());
+                    let path = entry.path.clone();
                     self.picker = None;
-                    self.toast("Lesson file selected.");
+                    if self.add_attachment(&path) {
+                        self.toast("File attached.");
+                    }
                 }
             }
             Action::PickerCancel => self.picker = None,
@@ -1092,63 +1231,125 @@ impl App {
         if self.busy {
             return;
         }
-        if self.tutor.is_none() {
+        let Some(tutor) = self.tutor.clone() else {
             self.toast("Set up a model provider in Settings first.");
             self.tab = Tab::Settings;
             return;
-        }
-        let subject_title = self.subject.text().trim().to_owned();
-        if subject_title.is_empty() {
-            self.toast("Add a subject first.");
-            return;
-        }
+        };
         let goal = self.goal.text().trim().to_owned();
         if goal.is_empty() {
             self.toast("Add a goal first.");
             return;
         }
-        match self.try_start_lesson(&subject_title, &goal) {
-            Ok(()) => {}
-            Err(error) => self.toast(format!("Could not start the lesson: {error:#}")),
+        self.busy = true;
+        "Reading attachments...".clone_into(&mut self.busy_status);
+        let mut attachments = Vec::new();
+        for path in &self.attachments {
+            match read_lesson_file(path) {
+                Ok(text) => {
+                    let name = path.file_name().map_or_else(
+                        || path.display().to_string(),
+                        |name| name.to_string_lossy().to_string(),
+                    );
+                    attachments.push((name, text));
+                }
+                Err(error) => {
+                    self.busy = false;
+                    self.toast(format!("Could not read {}: {error:#}", path.display()));
+                    return;
+                }
+            }
         }
+        let pending = PendingStart {
+            goal: goal.clone(),
+            attachments,
+        };
+        if let Some(subject) = self.subject_override.clone() {
+            if let Err(error) = self.finish_start(&subject, "", &pending) {
+                self.toast(format!("Could not start the lesson: {error:#}"));
+            }
+            return;
+        }
+        let existing_subjects = self
+            .store
+            .list_subjects()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|subject| subject.title)
+            .collect();
+        let imported = pending
+            .attachments
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n---\n\n")
+            .chars()
+            .take(6000)
+            .collect::<String>();
+        self.pending_start = Some(pending);
+        self.busy = true;
+        "Choosing a subject...".clone_into(&mut self.busy_status);
+        self.session_error = None;
+        let ui = self.ui_tx.clone();
+        tokio::spawn(async move {
+            let result = tutor
+                .choose_subject(SubjectRequest {
+                    goal,
+                    imported: Some(imported),
+                    existing_subjects,
+                })
+                .await
+                .map_err(|error| format!("{error:#}"));
+            let _ = ui.send(UiEvent::SubjectChosen(result)).await;
+        });
     }
 
-    fn try_start_lesson(&mut self, subject_title: &str, goal: &str) -> Result<()> {
-        let tutor = self
-            .tutor
-            .clone()
-            .context("no model provider is configured")?;
-        let (subject, _) = self.store.find_or_create_subject(subject_title, "")?;
-        let mut lesson = self.store.create_lesson(&subject, goal, "")?;
-        let import = self.import_path.text().trim().to_owned();
-        if !import.is_empty() {
-            let path = expand_tilde(&import);
-            let text = read_lesson_file(&path)?;
-            let name = path.file_name().map_or_else(
-                || path.display().to_string(),
-                |name| name.to_string_lossy().to_string(),
+    fn finish_start(
+        &mut self,
+        subject_title: &str,
+        reason: &str,
+        pending: &PendingStart,
+    ) -> Result<()> {
+        let result = (|| -> Result<()> {
+            let tutor = self
+                .tutor
+                .clone()
+                .context("no model provider is configured")?;
+            let (subject, _) = self.store.find_or_create_subject(subject_title, reason)?;
+            let mut lesson = self.store.create_lesson(&subject, &pending.goal, "")?;
+            if !pending.attachments.is_empty() {
+                self.store
+                    .attach_imports(&mut lesson, &pending.attachments)?;
+            }
+            let session = spawn_session(
+                self.store.clone(),
+                tutor,
+                lesson,
+                self.session_events_tx.clone(),
             );
-            self.store.attach_import(&mut lesson, &name, &text)?;
+            self.session_tx = Some(session);
+            self.view = None;
+            self.busy = true;
+            "Preparing your diagnostic...".clone_into(&mut self.busy_status);
+            self.session_error = None;
+            self.selected_option = None;
+            self.thinking.clear();
+            self.hint_text = None;
+            self.body_scroll = 0;
+            self.attachments.clear();
+            self.subject_override = None;
+            self.pending_start = None;
+            self.tab = Tab::Study;
+            self.focus = Focus::None;
+            if let Err(error) = self.refresh_library() {
+                self.toast(format!("Could not refresh the lesson tree: {error:#}"));
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.busy = false;
         }
-        let session = spawn_session(
-            self.store.clone(),
-            tutor,
-            lesson,
-            self.session_events_tx.clone(),
-        );
-        self.session_tx = Some(session);
-        self.view = None;
-        self.busy = true;
-        "Preparing your diagnostic...".clone_into(&mut self.busy_status);
-        self.session_error = None;
-        self.selected_option = None;
-        self.thinking.clear();
-        self.hint_text = None;
-        self.body_scroll = 0;
-        self.tab = Tab::Study;
-        self.focus = Focus::None;
-        self.refresh_library()?;
-        Ok(())
+        result
     }
 
     fn resume_lesson(&mut self, path: &Path) {
@@ -1162,9 +1363,9 @@ impl App {
         };
         match self.store.load_lesson_at(path) {
             Ok(lesson) => {
-                self.subject.set_text(&lesson.subject_title);
                 self.goal.set_text(&lesson.goal);
-                self.update_subject_hint();
+                self.subject_override = None;
+                self.attachments.clear();
                 let session = spawn_session(
                     self.store.clone(),
                     tutor,
@@ -1187,21 +1388,12 @@ impl App {
         }
     }
 
-    fn update_subject_hint(&mut self) {
-        let title = self.subject.text().trim().to_owned();
-        if title.is_empty() {
-            self.subject_hint.clear();
-            return;
-        }
-        self.subject_hint = match self.store.find_subject(&title) {
-            Ok(Some(subject)) => format!("Continuing subject: {}", subject.title),
-            Ok(None) => format!("New subject: {title}"),
-            Err(_) => String::new(),
-        };
-    }
-
     fn refresh_library(&mut self) -> Result<()> {
         let selected_key = self.tree_rows.get(self.library_selected).map(TreeRow::key);
+        let study_key = self
+            .tree_rows
+            .get(self.study_tree_selected)
+            .map(TreeRow::key);
         let subjects = self.store.list_subjects()?;
         let lessons = self.store.list_lessons()?;
         let mut rows = Vec::new();
@@ -1243,6 +1435,14 @@ impl App {
         if self.library_selected >= self.tree_rows.len() {
             self.library_selected = self.tree_rows.len().saturating_sub(1);
         }
+        if let Some(key) = study_key
+            && let Some(index) = self.tree_rows.iter().position(|row| row.key() == key)
+        {
+            self.study_tree_selected = index;
+        }
+        if self.study_tree_selected >= self.tree_rows.len() {
+            self.study_tree_selected = self.tree_rows.len().saturating_sub(1);
+        }
         if self.library_preview.is_empty() && !self.tree_rows.is_empty() {
             let index = self.library_selected;
             self.load_library_preview(index)?;
@@ -1273,6 +1473,48 @@ impl App {
         }
         self.library_scroll = 0;
         Ok(())
+    }
+
+    fn select_study_tree_row(&mut self, index: usize) {
+        if self.tree_rows.is_empty() {
+            return;
+        }
+        self.study_tree_selected = index.min(self.tree_rows.len() - 1);
+        let row = self.tree_rows.get(self.study_tree_selected).cloned();
+        match row {
+            Some(TreeRow::Subject {
+                slug: subject_slug,
+                title,
+                ..
+            }) => {
+                if self.expanded.contains(&subject_slug) {
+                    self.expanded.remove(&subject_slug);
+                } else {
+                    self.expanded.insert(subject_slug.clone());
+                }
+                if let Err(error) = self.refresh_library() {
+                    self.toast(format!("Could not refresh subjects: {error:#}"));
+                    return;
+                }
+                if let Some(index) = self.tree_rows.iter().position(
+                    |row| matches!(row, TreeRow::Subject { slug, .. } if slug == &subject_slug),
+                ) {
+                    self.study_tree_selected = index;
+                }
+                if self.session_tx.is_none() {
+                    self.subject_override = Some(title);
+                    self.focus = Focus::Goal;
+                }
+            }
+            Some(TreeRow::Lesson { summary }) => {
+                if self.session_tx.is_some() {
+                    self.toast("Finish or end the current session before opening another lesson.");
+                    return;
+                }
+                self.resume_lesson(&summary.path);
+            }
+            None => {}
+        }
     }
 
     fn select_tree_row(&mut self, index: usize) -> Result<()> {
@@ -1453,6 +1695,7 @@ impl App {
     fn load_map_detail(&mut self) {
         self.map_detail.clear();
         self.map_scroll = 0;
+        self.map_lesson = None;
         let Some(node) = self.graph.nodes.get(self.map_selected).cloned() else {
             return;
         };
@@ -1698,7 +1941,7 @@ impl App {
                     Vec::new()
                 }
             }
-            Tab::Study => vec![Focus::Subject, Focus::Goal, Focus::ImportPath],
+            Tab::Study => vec![Focus::Goal],
             Tab::Settings => SettingsField::ALL
                 .iter()
                 .map(|field| Focus::Setting(*field))
@@ -1740,6 +1983,88 @@ impl App {
             None => None,
         }
     }
+}
+
+fn parse_dropped_paths(text: &str) -> Vec<PathBuf> {
+    let mut tokens = Vec::new();
+    for line in text.lines() {
+        tokens.extend(split_quoted_paths(line));
+    }
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    let mut paths = Vec::new();
+    for token in tokens {
+        let token = token.trim_matches(['"', '\'']);
+        let token = token
+            .strip_prefix("file://")
+            .map_or_else(|| token.to_owned(), decode_path_percent);
+        let path = expand_tilde(&token);
+        if !path.is_file() || !supported_lesson_file(&path) {
+            return Vec::new();
+        }
+        paths.push(path);
+    }
+    paths
+}
+
+fn split_quoted_paths(line: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    for character in line.chars() {
+        if let Some(active) = quote {
+            if character == active {
+                quote = None;
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            } else {
+                current.push(character);
+            }
+            continue;
+        }
+        match character {
+            '"' | '\'' => quote = Some(character),
+            value if value.is_whitespace() => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(character),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn decode_path_percent(value: &str) -> String {
+    value
+        .replace("%20", " ")
+        .replace("%23", "#")
+        .replace("%25", "%")
+        .replace("%27", "'")
+        .replace("%28", "(")
+        .replace("%29", ")")
+        .replace("%2B", "+")
+}
+
+fn fallback_subject(goal: &str) -> String {
+    let words: Vec<&str> = goal
+        .split_whitespace()
+        .filter(|word| word.chars().any(char::is_alphabetic))
+        .take(3)
+        .collect();
+    if words.is_empty() {
+        return "General".to_owned();
+    }
+    let mut title = words.join(" ");
+    if let Some(first) = title.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    title
 }
 
 impl TreeRow {
@@ -1820,5 +2145,23 @@ fn step_status_label(status: crate::model::StepStatus) -> &'static str {
         crate::model::StepStatus::Done => "understood",
         crate::model::StepStatus::Shaky => "shaky",
         crate::model::StepStatus::Blocked => "set aside",
+    }
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::*;
+
+    #[test]
+    fn parses_quoted_and_unquoted_dropped_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first notes.md");
+        let second = dir.path().join("second.pdf");
+        std::fs::write(&first, "one").unwrap();
+        std::fs::write(&second, "two").unwrap();
+        let text = format!("'{}' \"{}\"", first.display(), second.display());
+        let paths = parse_dropped_paths(&text);
+        assert_eq!(paths, vec![first, second]);
+        assert_eq!(parse_dropped_paths("not a file").len(), 0);
     }
 }

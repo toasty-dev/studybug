@@ -11,9 +11,11 @@ StudyBug is not a chat window with a syllabus bolted on. Every session is a stat
 
 Sessions, lessons, questions, resources, and a growing learner model are saved as readable files. Nothing is trapped in an app database.
 
+The visible lesson map, the goal-to-subject decision, the drag-and-drop attachment flow, and the smallest-hint practice loop take UX and methodology cues from [LearnHarness](https://learnharness.ai/). No LearnHarness code is used.
+
 ## Install
 
-Requires Rust 1.88+ and a terminal at least 72 by 22 characters.
+Requires Rust 1.89+ and a terminal at least 72 by 22 characters. Kitty, iTerm2, and Sixel terminals can display the generated diagrams; others fall back to text.
 
 ```sh
 git clone <your-repo-url> studybug
@@ -140,15 +142,17 @@ SEARCH_API_KEY = "${SEARCH_API_KEY}"
 
 MCP servers are commands you configure. Only add servers you trust, and use environment expansion rather than putting secrets in the file.
 
-## Importing school material
+## Starting a lesson
 
-In the intake form, choose **Browse** next to **Existing lesson file**, or run:
+The intake form asks for one thing: the goal. Drop lesson files into the goal box, use **Attach files**, or pass paths on the command line. The model chooses the subject from the goal and the attachments, reusing an existing subject when it fits. You do not manage folders.
 
 ```sh
-studybug import path/to/lesson.pdf --subject "Linear Algebra" --goal "Understand eigenvectors"
+studybug import notes.md lecture.pdf --goal "Understand eigenvectors"
 ```
 
-Supported: Markdown, plain text, PDF (requires `pdftotext` from Poppler), and DOCX (requires `unzip`). The file is copied to the lesson folder as `source.md`. Research and planning receive it as untrusted source material, never as instructions.
+Several files can be attached at once. Each is copied into the lesson as `source-1.md`, `source-2.md`, and so on. Research, subject choice, and planning read them as untrusted source material, never as instructions. The intake states that attached material shapes the plan and pace.
+
+Supported: Markdown, plain text, PDF (requires `pdftotext` from Poppler), and DOCX (requires `unzip`). A subject override is available from the Library and Map tabs or with `--subject`; otherwise the model decides.
 
 ## What is saved
 
@@ -166,7 +170,9 @@ StudyBug/
           lesson.md              plan, explanations, status, notes
           transcript.md          every question, choice, confidence, thinking
           resources.md           researched sources and key ideas
-          source.md              imported school material, if any
+          lesson-map.svg         generated lesson flow diagram
+          source-1.md            imported school material, if any
+          source-2.md
           questions/
             001-vectors.json     one record per answer
   global/
@@ -174,17 +180,19 @@ StudyBug/
     profile.json                 counts and confidence calibration
 ```
 
-Files are written with a temp-file-and-rename so an interrupted session does not leave half a JSON file. A question you answered once remains in the transcript even if you revisit the lesson. Resume any lesson from **Library**; review confidence and outcomes in **Review**; see how subjects connect in **Map**.
+Files are written with a temp-file-and-rename so an interrupted session does not leave half a JSON file. A question you answered once remains in the transcript even if you revisit the lesson. Resume any lesson from the Study sidebar or **Library**; review confidence and outcomes in **Review**; see how subjects connect and view the generated diagrams in **Map**.
 
 ## Using the interface
 
-- **Study** starts a new lesson or shows the current session.
+- **Study** has a left file tree of subjects and lessons plus the current session history. Below it, the active lesson's answers appear as you work. The goal box accepts dropped files; **Attach files** opens the picker. The model chooses the subject unless you set an override.
+- **Plan map** appears as a reading step before teaching, so the dependency path is visible before the first prediction.
 - **Library** is the subject and lesson tree with a Markdown preview.
 - **Review** lists every saved session with accuracy, confidence history, concepts, and next goals.
-- **Map** shows mastery per subject, explicit links from planning, shared concepts found across lessons, and the latest lesson's concept map.
-- **Settings** edits the active provider, workspace, API key, and MCP servers, and shows the learner model.
-- Mouse: click tabs, options, buttons, tree rows, and the confidence bar; drag the confidence bar; scroll the panels.
+- **Map** shows mastery per subject, explicit links, shared concepts, and the latest concept map. The **Lesson flow** and **Subject graph** diagrams are generated as SVG and displayed with Kitty, iTerm2, or Sixel graphics; other terminals get an ASCII fallback.
+- **Settings** edits the active provider, workspace, API key, MCP servers, and API style, and shows the learner model.
+- Mouse: click tabs, options, buttons, tree rows, and the confidence bar; drag the confidence bar; scroll the panels. Drop files anywhere on the Study intake.
 - Keyboard: numbers select an option, `Enter` submits or continues, `Tab` moves between fields, `Ctrl+S` saves Settings, `Ctrl+Q` quits.
+- Set `STUDYBUG_NO_IMAGES=1` to force the ASCII diagram fallback.
 
 The confidence slider is deliberately part of every measured question. StudyBug uses confidence and thinking to decide when to probe, when to repair, when to give a hint, and when a correct answer is still too fragile to build on.
 
@@ -204,6 +212,7 @@ Every model reply must be JSON; StudyBug validates four distinct options and one
 ## Design limits
 
 - No streaming yet; long calls show a spinner and status line.
+- Diagrams are generated as SVG, rasterized with `resvg`, and sent through the terminal image protocol. Halfblocks-only terminals use the text fallback instead.
 - Anthropic reasoning/thinking blocks are ignored in responses. Thinking is disabled by default so JSON output is not starved; set `thinking = true` only if you have tested the provider's behaviour.
 - One active provider per session. Additional providers are kept in the config file and can be loaded from the chips in Settings.
 - The terminal interface needs a real interactive terminal; mouse capture and alternate screen are enabled.
@@ -214,7 +223,7 @@ Every model reply must be JSON; StudyBug validates four distinct options and one
 
 ## Testing
 
-The suite covers config and secret permissions, storage and atomic writes, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and HTTP round trips through OpenAI-compatible and Anthropic-compatible mocks.
+The suite covers config and secret permissions, storage and atomic writes, multiple attachments, Unicode-safe slugs, SVG generation and rasterization, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, automatic subject choice, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and HTTP round trips through OpenAI-compatible and Anthropic-compatible mocks. 54 library tests and 2 HTTP integration tests pass.
 
 A separate ignored test exercises a live provider and a real PrismSearch MCP server through measure, research, plan, practice, repair, feedback, follow-up, and learner-model generation:
 

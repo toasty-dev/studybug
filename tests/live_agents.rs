@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use studybug::agents::{
     FeedbackRequest, FollowupRequest, LearnerContext, LlmTutor, MeasureRequest, PlanRequest,
-    PracticeRequest, ReasoningRequest, RepairRequest, ResearchRequest, Tutor,
+    PracticeRequest, ReasoningRequest, RepairRequest, ResearchRequest, SubjectRequest, Tutor,
 };
 use studybug::config::{ApiKind, McpServerConfig, ResolvedProvider};
 use studybug::llm::LlmClient;
@@ -52,6 +52,17 @@ async fn live_measure_and_research_use_the_model_and_mcp() {
         reasoning: String::new(),
         imported: None,
     };
+
+    let choice = tutor
+        .choose_subject(SubjectRequest {
+            goal: context.goal.clone(),
+            imported: None,
+            existing_subjects: vec!["Physics".to_owned(), "Rust Programming".to_owned()],
+        })
+        .await
+        .expect("live subject choice");
+    println!("subject choice: {} ({})", choice.subject, choice.reason);
+    assert_ne!(choice.subject.trim(), "");
 
     let measure = tutor
         .measure(MeasureRequest {

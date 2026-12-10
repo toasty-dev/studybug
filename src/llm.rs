@@ -599,7 +599,9 @@ pub fn parse_api_response(text: &str) -> Result<ChatOutcome> {
     let message = value
         .pointer("/choices/0/message")
         .context("the provider response has no message")?;
-    let content = message.get("content").map_or_default(content_to_text);
+    let content = message
+        .get("content")
+        .map_or_else(String::new, content_to_text);
     let mut tool_calls = Vec::new();
     if let Some(calls) = message.get("tool_calls").and_then(Value::as_array) {
         for call in calls {

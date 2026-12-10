@@ -54,6 +54,7 @@ pub enum StepStatus {
 #[serde(rename_all = "snake_case")]
 pub enum Subphase {
     #[default]
+    Overview,
     Predict,
     Explain,
     Check,
@@ -483,6 +484,28 @@ pub struct PracticeState {
     pub results: Vec<bool>,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SubjectChoice {
+    pub subject: String,
+    #[serde(default)]
+    pub reason: String,
+}
+
+impl SubjectChoice {
+    pub fn validate(&self) -> Result<()> {
+        let length = self.subject.trim().chars().count();
+        ensure(
+            (2..=80).contains(&length),
+            "the chosen subject must be between 2 and 80 characters",
+        )?;
+        ensure(
+            !self.subject.contains('\n'),
+            "the chosen subject must be a single line",
+        )?;
+        Ok(())
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(default)]
 pub struct LessonState {
@@ -503,6 +526,7 @@ pub struct LessonState {
     pub answers: Vec<QuestionRecord>,
     pub blocked_concepts: Vec<String>,
     pub imported_file: String,
+    pub imported_files: Vec<String>,
     pub notes: Vec<String>,
     pub next_goals: Vec<String>,
 }

@@ -14,6 +14,7 @@ use ratatui::crossterm::execute;
 use ratatui::crossterm::terminal::{
     Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
+use ratatui_image::picker::{Picker, ProtocolType, cap_parser::QueryStdioOptions};
 use std::io::{self, Stdout};
 use std::time::Duration;
 use tokio::sync::mpsc;
@@ -24,7 +25,8 @@ pub async fn run(start: StartOptions) -> Result<()> {
     let paths = crate::config::paths()?;
     let (config, secrets) = crate::config::load_all(&paths)?;
     let mut terminal = init_terminal()?;
-    let result = run_app(&mut terminal, paths, config, secrets, start).await;
+    let image_picker = detect_image_picker();
+    let result = run_app(&mut terminal, paths, config, secrets, start, image_picker).await;
     let restore = restore_terminal(&mut terminal);
     result.and(restore)
 }
@@ -35,9 +37,11 @@ async fn run_app(
     config: crate::config::Config,
     secrets: crate::config::Secrets,
     start: StartOptions,
+    image_picker: Option<Picker>,
 ) -> Result<()> {
     let (ui_tx, mut ui_rx) = mpsc::channel::<app::UiEvent>(256);
-    let mut application = app::App::new(paths, config, secrets, ui_tx.clone(), start)?;
+    let mut application =
+        app::App::new(paths, config, secrets, ui_tx.clone(), start, image_picker)?;
     let input_tx = ui_tx.clone();
     std::thread::spawn(move || {
         while let Ok(event) = event::read() {
@@ -64,6 +68,31 @@ async fn run_app(
         }
     }
     Ok(())
+}
+
+fn detect_image_picker() -> Option<Picker> {
+    if std::env::var("STUDYBUG_NO_IMAGES").is_ok_and(|value| value == "1") {
+        return None;
+    }
+    let mut options = QueryStdioOptions {
+        timeout_ms: 500,
+        ..QueryStdioOptions::default()
+    };
+    options.timeout_ms = 500;
+    let mut picker =
+        Picker::from_query_stdio_with_options(options).unwrap_or_else(|_| Picker::halfblocks());
+    let kitty = std::env::var("KITTY_PID").is_ok()
+        || std::env::var("KITTY_WINDOW_ID").is_ok()
+        || std::env::var("KITTY_INSTALLATION_DIR").is_ok()
+        || std::env::var("TERM_PROGRAM").is_ok_and(|value| value.eq_ignore_ascii_case("ghostty"));
+    if kitty && picker.protocol_type() == ProtocolType::Halfblocks {
+        picker.set_protocol_type(ProtocolType::Kitty);
+    }
+    if picker.protocol_type() == ProtocolType::Halfblocks {
+        None
+    } else {
+        Some(picker)
+    }
 }
 
 fn init_terminal() -> Result<Tui> {
@@ -107,15 +136,18 @@ fn install_panic_hook() {
 
 #[cfg(test)]
 mod tests {
-    use super::app::{Action, App, Focus, SettingsField, StartOptions, Tab, TreeRow, UiEvent};
+    use super::app::{
+        Action, App, Focus, SettingsField, StartOptions, Tab, TreeRow, UiEvent, VisualMode,
+    };
     use crate::agents::{
         FeedbackRequest, FollowupRequest, MeasureRequest, PlanRequest, PracticeRequest,
-        ProbeRequest, ReasoningRequest, RepairRequest, ResearchRequest, Tutor,
+        ProbeRequest, ReasoningRequest, RepairRequest, ResearchRequest, SubjectRequest, Tutor,
     };
     use crate::config::{Config, Paths, ProviderConfig, Secrets};
+    use crate::graph::{SubjectGraph, SubjectNode};
     use crate::model::{
         Concept, Importance, LessonPlan, LessonSummary, MeasurePlan, Phase, QuestionSpec,
-        ResearchBrief,
+        ResearchBrief, SubjectProgress,
     };
     use crate::session::SessionView;
     use async_trait::async_trait;
@@ -147,6 +179,7 @@ mod tests {
             Secrets::default(),
             ui_tx,
             StartOptions::default(),
+            None,
         )
         .unwrap();
         (app, dir, ui_rx)
@@ -178,6 +211,16 @@ mod tests {
 
     #[async_trait]
     impl Tutor for MeasureOnlyTutor {
+        async fn choose_subject(
+            &self,
+            _request: SubjectRequest,
+        ) -> anyhow::Result<crate::model::SubjectChoice> {
+            Ok(crate::model::SubjectChoice {
+                subject: "Geometry".to_owned(),
+                reason: "test subject".to_owned(),
+            })
+        }
+
         async fn measure(&self, _request: MeasureRequest) -> anyhow::Result<MeasurePlan> {
             Ok(MeasurePlan {
                 concepts: vec![Concept {
@@ -241,11 +284,13 @@ mod tests {
 
     #[tokio::test]
     async fn starting_a_lesson_wires_the_ui_to_the_session_actor() {
-        let (mut app, _dir, mut events) = fixture_with_events();
+        let (mut app, dir, mut events) = fixture_with_events();
         app.tab = Tab::Study;
         app.tutor = Some(Arc::new(MeasureOnlyTutor));
-        app.subject.set_text("Geometry");
         app.goal.set_text("Understand vectors");
+        let attachment = dir.path().join("notes.md");
+        std::fs::write(&attachment, "A source note about vectors.").unwrap();
+        app.attachments.push(attachment);
         let _ = screen(&mut app, 120, 40);
         let hit = app
             .hitboxes
@@ -280,6 +325,12 @@ mod tests {
             Some("wired diagnostic question")
         );
         assert!(!app.busy);
+        let lessons = app.store.list_lessons().unwrap();
+        assert_eq!(lessons.len(), 1);
+        assert_eq!(lessons[0].subject_title, "Geometry");
+        let lesson = app.store.load_lesson_at(&lessons[0].path).unwrap();
+        assert_eq!(lesson.imported_files.len(), 1);
+        assert!(lessons[0].path.join("source-1.md").exists());
     }
 
     fn screen(app: &mut App, width: u16, height: u16) -> String {
@@ -325,10 +376,11 @@ mod tests {
         app.tab = Tab::Study;
         let text = screen(&mut app, 120, 40);
         assert!(text.contains("Start a lesson"));
-        assert!(text.contains("Subject"));
         assert!(text.contains("Goal"));
+        assert!(text.contains("Attachments"));
+        assert!(text.contains("Subject: chosen from your goal"));
         assert!(text.contains("Start lesson"));
-        assert!(text.contains("Browse"));
+        assert!(text.contains("Attach files"));
 
         app.view = Some(SessionView {
             revision: 1,
@@ -357,6 +409,7 @@ mod tests {
             done: false,
             has_plan: true,
             lesson_path: PathBuf::from("/tmp/lesson"),
+            history: Vec::new(),
         });
         let text = screen(&mut app, 120, 40);
         assert!(text.contains("Which statement is true?"));
@@ -448,6 +501,48 @@ mod tests {
             Some("example-model")
         );
         assert!(app.tutor.is_some());
+    }
+
+    #[tokio::test]
+    async fn map_renders_visual_modes_and_text_fallback() {
+        let (mut app, _dir) = fixture();
+        app.tab = Tab::Map;
+        app.graph = SubjectGraph {
+            nodes: vec![SubjectNode {
+                slug: "geometry".to_owned(),
+                title: "Geometry".to_owned(),
+                progress: SubjectProgress {
+                    lessons: 1,
+                    mastery: 64,
+                    secure: 1,
+                    total_answers: 2,
+                    ..SubjectProgress::default()
+                },
+            }],
+            edges: Vec::new(),
+        };
+        app.map_selected = 0;
+        app.map_detail = "# Geometry".to_owned();
+        let text = screen(&mut app, 120, 40);
+        assert!(text.contains("Lesson flow"));
+        assert!(text.contains("Subject graph"));
+        assert!(text.contains("No lesson plan yet"));
+
+        let hit = app
+            .hitboxes
+            .iter()
+            .find(|hit| matches!(hit.action, Action::VisualMode(VisualMode::Subjects)))
+            .cloned()
+            .expect("subject graph chip");
+        let mouse = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: hit.rect.x,
+            row: hit.rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.handle_ui_event(UiEvent::Input(Event::Mouse(mouse)));
+        let text = screen(&mut app, 120, 40);
+        assert!(text.contains("Geometry"));
     }
 
     #[tokio::test]

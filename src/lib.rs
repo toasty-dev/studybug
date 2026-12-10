@@ -13,4 +13,5 @@ pub mod store;
 mod text;
 pub mod theme;
 pub mod tui;
+pub mod visuals;
 pub mod webtools;

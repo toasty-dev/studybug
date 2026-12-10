@@ -28,6 +28,7 @@ pub struct SessionView {
     pub done: bool,
     pub has_plan: bool,
     pub lesson_path: PathBuf,
+    pub history: Vec<QuestionRecord>,
 }
 
 #[derive(Clone, Debug)]
@@ -269,7 +270,7 @@ impl SessionController {
                 .concepts
                 .iter()
                 .find(|concept| concept.name.eq_ignore_ascii_case(&question.concept))
-                .map_or_default(|concept| concept.why.clone());
+                .map_or_else(String::new, |concept| concept.why.clone());
             (
                 question,
                 measured,
@@ -302,7 +303,7 @@ impl SessionController {
     }
 
     async fn send_teach_view(&mut self) -> Result<()> {
-        let Some(plan) = self.lesson.plan.as_ref() else {
+        let Some(plan) = self.lesson.plan.clone() else {
             bail!("the lesson plan is missing");
         };
         let Some(step_index) = self.lesson.current_step_index() else {
@@ -327,6 +328,34 @@ impl SessionController {
         let mut body = self.take_carry();
 
         let (label, question) = match subphase {
+            Subphase::Overview => {
+                if !body.is_empty() {
+                    body.push_str("\n\n");
+                }
+                body.push_str("## Lesson map\n\n");
+                if !plan.summary.trim().is_empty() {
+                    body.push_str(plan.summary.trim());
+                    body.push_str("\n\n");
+                }
+                if !plan.starting_point.trim().is_empty() {
+                    body.push_format(format_args!(
+                        "**Starting point:** {}\n\n",
+                        plan.starting_point.trim()
+                    ));
+                }
+                for (index, step) in plan.steps.iter().enumerate() {
+                    body.push_format(format_args!(
+                        "- **{}. {}** · {}\n",
+                        index + 1,
+                        step.concept,
+                        step_status_label(step.status)
+                    ));
+                    if !step.objective.trim().is_empty() {
+                        body.push_format(format_args!("  {}\n", step.objective.trim()));
+                    }
+                }
+                ("Plan · lesson map".to_owned(), None)
+            }
             Subphase::Predict => {
                 if !step.objective.trim().is_empty() {
                     if !body.is_empty() {
@@ -410,6 +439,11 @@ impl SessionController {
     async fn continue_reading(&mut self) -> Result<()> {
         match self.lesson.phase {
             Phase::Teach => match self.lesson.teach.subphase {
+                Subphase::Overview => {
+                    self.lesson.teach.subphase = Subphase::Predict;
+                    self.save()?;
+                    self.send_teach_view().await
+                }
                 Subphase::Explain => {
                     self.lesson.teach.subphase = Subphase::Check;
                     self.lesson.teach.current_repair = None;
@@ -645,7 +679,7 @@ impl SessionController {
                 .context("repair check missing")?
                 .check
                 .clone(),
-            Subphase::Explain | Subphase::RepairExplain => {
+            Subphase::Overview | Subphase::Explain | Subphase::RepairExplain => {
                 bail!("this screen is not asking a question")
             }
         };
@@ -1181,6 +1215,7 @@ impl SessionController {
             done: false,
             has_plan: self.lesson.plan.is_some(),
             lesson_path: self.store.lesson_dir(&self.lesson),
+            history: self.lesson.answers.iter().rev().take(30).cloned().collect(),
         }
     }
 
@@ -1386,11 +1421,11 @@ mod tests {
     use super::*;
     use crate::agents::{
         FeedbackRequest, FollowupRequest, MeasureRequest, PlanRequest, PracticeRequest,
-        ProbeRequest, ReasoningRequest, RepairRequest, ResearchRequest,
+        ProbeRequest, ReasoningRequest, RepairRequest, ResearchRequest, SubjectRequest,
     };
     use crate::model::{
         Concept, Importance, LessonPlan, MeasurePlan, PlanStep, PracticePool, QuestionSpec,
-        ReasoningReport, RepairResponse, ResearchBrief, Resource,
+        ReasoningReport, RepairResponse, ResearchBrief, Resource, SubjectChoice,
     };
     use async_trait::async_trait;
     use std::time::Duration;
@@ -1420,6 +1455,13 @@ mod tests {
 
     #[async_trait]
     impl Tutor for FakeTutor {
+        async fn choose_subject(&self, _request: SubjectRequest) -> Result<SubjectChoice> {
+            Ok(SubjectChoice {
+                subject: "Geometry".to_owned(),
+                reason: "test subject".to_owned(),
+            })
+        }
+
         async fn measure(&self, _request: MeasureRequest) -> Result<MeasurePlan> {
             Ok(MeasurePlan {
                 concepts: vec![
@@ -1610,6 +1652,11 @@ mod tests {
             .unwrap();
         let view = next_view(&mut events_rx).await;
         assert_eq!(view.phase, Phase::Teach);
+        assert!(view.label.contains("lesson map"));
+        assert!(view.question.is_none());
+
+        commands.send(Command::Continue).await.unwrap();
+        let view = next_view(&mut events_rx).await;
         assert!(view.label.contains("Prediction"));
         assert!(view.question.is_some());
 
@@ -1737,6 +1784,9 @@ mod tests {
             })
             .await
             .unwrap();
+        let plan_view = next_view(&mut events_rx).await;
+        assert!(plan_view.label.contains("lesson map"));
+        commands.send(Command::Continue).await.unwrap();
         let _view = next_view(&mut events_rx).await;
         commands
             .send(Command::Answer {
