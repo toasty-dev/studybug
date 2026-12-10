@@ -3190,6 +3190,7 @@ dependencies = [
  "ratatui-image",
  "reqwest",
  "resvg",
+ "roxmltree",
  "serde",
  "serde_json",
  "strsim",

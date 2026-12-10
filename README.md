@@ -150,9 +150,9 @@ The intake form asks for one thing: the goal. Drop lesson files into the goal bo
 studybug import notes.md lecture.pdf --goal "Understand eigenvectors"
 ```
 
-Several files can be attached at once. Each is copied into the lesson as `source-1.md`, `source-2.md`, and so on. Research, subject choice, and planning read them as untrusted source material, never as instructions. The intake states that attached material shapes the plan and pace.
+Several files can be attached at once. Each file's extracted text is copied into the lesson as `source-1.md`, `source-2.md`, and so on. Research, subject choice, and planning read them as untrusted source material, never as instructions. The intake states that attached material shapes the plan and pace.
 
-Supported: Markdown, plain text, PDF (requires `pdftotext` from Poppler), and DOCX (requires `unzip`). A subject override is available from the Library and Map tabs or with `--subject`; otherwise the model decides.
+Supported: Markdown, plain text, common code files, PDF, DOCX/DOCM, PPTX/PPTM/PPSX, XLSX/XLSM, ODT/ODP/ODS, EPUB, RTF, HTML, Jupyter notebooks, and images (OCR). Legacy `.doc`, `.ppt`, and `.xls` work through `antiword`/`catdoc`/`xls2csv` or LibreOffice when installed. PDFs need `pdftotext` from Poppler; Office, OpenDocument, and EPUB files need `unzip`; images need `tesseract` (set `STUDYBUG_OCR_LANG` for another OCR language). A subject override is available from the Library and Map tabs or with `--subject`; otherwise the model decides.
 
 ## What is saved
 
@@ -216,14 +216,14 @@ Every model reply must be JSON; StudyBug validates four distinct options and one
 - Anthropic reasoning/thinking blocks are ignored in responses. Thinking is disabled by default so JSON output is not starved; set `thinking = true` only if you have tested the provider's behaviour.
 - One active provider per session. Additional providers are kept in the config file and can be loaded from the chips in Settings.
 - The terminal interface needs a real interactive terminal; mouse capture and alternate screen are enabled.
-- PDF and DOCX import shell out to `pdftotext` and `unzip`.
+- Import extracts text, not images or slide layouts. PDF uses `pdftotext`; Office, OpenDocument, and EPUB containers use `unzip`; legacy Office files use optional converters; images use optional OCR. A scanned PDF with no text layer is rejected rather than OCR'd.
 - Research quality depends on the configured model and web tools. Without a tool, URLs are left unverified.
 - The built-in URL fetcher blocks obvious private hosts but does not pin DNS; it is for local study research, not a hardened public fetcher.
 - Practice problems include a concept field for storage and scheduling, but prompts are only prompted not to reveal the concept name. A model can still name it.
 
 ## Testing
 
-The suite covers config and secret permissions, storage and atomic writes, multiple attachments, Unicode-safe slugs, SVG generation and rasterization, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, automatic subject choice, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and HTTP round trips through OpenAI-compatible and Anthropic-compatible mocks. 54 library tests and 2 HTTP integration tests pass.
+The suite covers config and secret permissions, storage and atomic writes, multiple attachments, import formats (PPTX, XLSX, ODT, EPUB, RTF, notebooks, text), Unicode-safe slugs, SVG generation and rasterization, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, automatic subject choice, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and HTTP round trips through OpenAI-compatible and Anthropic-compatible mocks. 60 library tests and 2 HTTP integration tests pass.
 
 A separate ignored test exercises a live provider and a real PrismSearch MCP server through measure, research, plan, practice, repair, feedback, follow-up, and learner-model generation:
 

@@ -641,14 +641,7 @@ impl FilePicker {
 }
 
 pub fn supported_lesson_file(path: &Path) -> bool {
-    matches!(
-        path.extension()
-            .and_then(std::ffi::OsStr::to_str)
-            .unwrap_or("")
-            .to_lowercase()
-            .as_str(),
-        "md" | "markdown" | "txt" | "text" | "pdf" | "docx"
-    )
+    crate::import::is_supported_file(path)
 }
 
 #[cfg(test)]
