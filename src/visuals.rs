@@ -6,18 +6,18 @@ use image::DynamicImage;
 use resvg::usvg;
 use std::sync::LazyLock;
 
-const BG: &str = "#111318";
-const PANEL: &str = "#1b2028";
-const PANEL_RAISED: &str = "#232a33";
-const BORDER: &str = "#3a4452";
-const TEXT: &str = "#e0e2e5";
-const MUTED: &str = "#89929e";
-const FAINT: &str = "#5a6470";
-const ACCENT: &str = "#f7b267";
-const TEAL: &str = "#79cab8";
-const SUCCESS: &str = "#7ecb95";
-const WARNING: &str = "#ecc168";
-const ERROR: &str = "#ee7474";
+const BG: &str = "#ffffff";
+const PANEL: &str = "#ffffff";
+const PANEL_RAISED: &str = "#eeeeee";
+const BORDER: &str = "#b8b8b8";
+const TEXT: &str = "#000000";
+const MUTED: &str = "#333333";
+const FAINT: &str = "#555555";
+const ACCENT: &str = "#8a5a00";
+const TEAL: &str = "#006b5c";
+const SUCCESS: &str = "#1b6e32";
+const WARNING: &str = "#8a5a00";
+const ERROR: &str = "#a11d1d";
 
 /// Render the current lesson plan as a vertical flow chart.
 pub fn lesson_flow_svg(lesson: &LessonState) -> String {
@@ -74,7 +74,7 @@ pub fn lesson_flow_svg(lesson: &LessonState) -> String {
             escape(&step.concept)
         ));
         out.push_format(format_args!(
-            "<text x=\"{}\" y=\"{}\" text-anchor=\"end\" class=\"status\" fill=\"{color}\">{status}</text>",
+            "<text x=\"{}\" y=\"{}\" text-anchor=\"end\" class=\"status\" fill=\"{TEXT}\">{status}</text>",
             box_x + box_w - 20,
             y + 31
         ));
@@ -326,6 +326,21 @@ static FONT_RESOLVER: LazyLock<usvg::FontdbResolver> = LazyLock::new(|| {
     })
 });
 
+/// Force model-authored diagrams onto a white page with dark text.
+pub fn whiteboard_svg(svg: &str) -> String {
+    let Some(close) = svg.find('>') else {
+        return svg.to_owned();
+    };
+    if svg[..=close].trim_end().ends_with("/>") {
+        return svg.to_owned();
+    }
+    let mut out = String::with_capacity(svg.len() + 160);
+    out.push_str(&svg[..=close]);
+    out.push_str("<rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/><style>text,tspan{fill:#000000 !important;}</style>");
+    out.push_str(&svg[close + 1..]);
+    out
+}
+
 pub fn rasterize(svg: &str) -> Result<DynamicImage> {
     let options = usvg::Options {
         font_family: "DejaVu Sans".to_owned(),
@@ -346,6 +361,7 @@ pub fn rasterize(svg: &str) -> Result<DynamicImage> {
     }
     let mut pixmap = resvg::tiny_skia::Pixmap::new(size.width(), size.height())
         .context("allocating the SVG bitmap")?;
+    pixmap.fill(resvg::tiny_skia::Color::WHITE);
     resvg::render(
         &tree,
         resvg::tiny_skia::Transform::default(),
@@ -494,9 +510,19 @@ mod tests {
     fn lesson_svg_escapes_and_rasterizes() {
         let svg = lesson_flow_svg(&lesson());
         assert!(svg.contains("Vectors &amp; &lt;spaces&gt;"));
+        assert!(svg.contains("#ffffff"));
         let image = rasterize(&svg).expect("rasterized lesson map");
         assert!(image.width() > 100);
         assert!(image.height() > 100);
+    }
+
+    #[test]
+    fn whiteboard_svg_adds_white_page_and_dark_text() {
+        let svg = "<svg viewBox=\"0 0 600 360\"><text>graph</text></svg>";
+        let prepared = whiteboard_svg(svg);
+        assert!(prepared.contains("fill=\"#ffffff\""));
+        assert!(prepared.contains("fill:#000000"));
+        assert!(prepared.contains("<text>graph</text>"));
     }
 
     #[test]

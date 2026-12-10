@@ -184,7 +184,7 @@ Rules:
 - Do not ask about the lesson goal itself.
 - The explanation should say why the correct option is right in one or two sentences.
 - The learner also reports confidence and optional thinking, so separate lucky guesses from understanding.
-- If a question depends on a graph, chart, diagram, geometry, vectors, a circuit, or a data plot, include "visual_svg": a self-contained SVG with viewBox "0 0 600 360" that shows the setup, not the answer. Otherwise use "". Include "visual_alt": one plain-language sentence describing the visual. Never use scripts, external images, or links in the SVG.
+- If a question depends on a graph, chart, diagram, geometry, vectors, a circuit, or a data plot, include "visual_svg": a self-contained SVG with viewBox "0 0 600 360" that shows the setup, not the answer. Otherwise use "". Include "visual_alt": one plain-language sentence describing the visual. Use a white background and black text. Never use scripts, external images, or links in the SVG.
 - Return only JSON matching this schema. No prose, no markdown fences.
 
 Schema:
@@ -214,7 +214,7 @@ Rules:
 - If their answer was right but their confidence is below 55%, test the same idea in a different concrete case.
 - If their answer was right and confident, test a nearby transfer case that a memoriser would miss.
 - Exactly four options, one correct, plausible distractors, no "all of the above".
-- If the question needs a graph, chart, diagram, geometry, vectors, a circuit, or data, include a self-contained "visual_svg" with viewBox "0 0 600 360" and a one-sentence "visual_alt"; otherwise use empty strings. Never use scripts, external images, or links.
+- If the question needs a graph, chart, diagram, geometry, vectors, a circuit, or data, include a self-contained "visual_svg" with viewBox "0 0 600 360" and a one-sentence "visual_alt"; otherwise use empty strings. Use a white background and black text. Never use scripts, external images, or links.
 - Return only JSON with this shape: {"prompt": "...", "options": ["...","...","...","..."], "correct_index": 0, "explanation": "...", "visual_svg": "", "visual_alt": ""}.
 - Do not repeat the original question."#;
 
@@ -258,7 +258,7 @@ Rules:
 - Do not reveal the check answer in the explanation.
 - Questions have exactly four options, one correct, plausible distractors, no "all of the above".
 - The title names the content being taught as a short noun phrase (2 to 5 words, title case), not the learner's situation or goal wording. Use "1-D Kinematics", never "I am behind in AP Physics". Practice focus lists the ideas that most need retrieval practice.
-- If a prediction or check depends on a graph, chart, diagram, geometry, vectors, a circuit, or data, include "visual_svg": a self-contained SVG with viewBox "0 0 600 360" showing the setup, not the answer. Otherwise use "". Include "visual_alt": one plain-language sentence. Never use scripts, external images, or links.
+- If a prediction or check depends on a graph, chart, diagram, geometry, vectors, a circuit, or data, include "visual_svg": a self-contained SVG with viewBox "0 0 600 360" showing the setup, not the answer. Otherwise use "". Include "visual_alt": one plain-language sentence. Use a white background and black text. Never use scripts, external images, or links.
 - Return only JSON matching this schema. No prose, no markdown fences.
 
 Schema:
@@ -291,7 +291,7 @@ Rules:
 - Correct the smallest broken piece, then reconnect it to the step's objective.
 - Warm and direct. No flattery, no shame, no filler.
 - End with one check that distinguishes their wrong model from the correct one. Exactly four options, one correct.
-- If that check depends on a graph, chart, diagram, geometry, vectors, a circuit, or data, include a self-contained "visual_svg" with viewBox "0 0 600 360" and a one-sentence "visual_alt"; otherwise use empty strings. Never use scripts, external images, or links.
+- If that check depends on a graph, chart, diagram, geometry, vectors, a circuit, or data, include a self-contained "visual_svg" with viewBox "0 0 600 360" and a one-sentence "visual_alt"; otherwise use empty strings. Use a white background and black text. Never use scripts, external images, or links.
 - Return only JSON with this shape: {"diagnosis": "...", "explanation": "markdown, 80 to 220 words", "check": {"prompt": "...", "options": ["...","...","...","..."], "correct_index": 0, "explanation": "...", "visual_svg": "", "visual_alt": ""}}."#;
 
 const PRACTICE_SYSTEM: &str = r#"You are the practice coach inside StudyBug. Build problems that force retrieval and transfer without naming the knowledge first.
@@ -305,7 +305,7 @@ Rules:
 - Give each problem two or three graduated hints: the first points at the relevant cue, the second names the principle, the third starts the first concrete step. Never put the full answer in a hint.
 - Mix difficulties 1 to 3. Prefer 3 to 5 problems.
 - Explanations state the decisive move, briefly.
-- If a problem depends on a graph, chart, diagram, geometry, vectors, a circuit, or data, include "visual_svg": a self-contained SVG with viewBox "0 0 600 360" showing the setup, not the answer. Otherwise use "". Include "visual_alt": one plain-language sentence. Never use scripts, external images, or links.
+- If a problem depends on a graph, chart, diagram, geometry, vectors, a circuit, or data, include "visual_svg": a self-contained SVG with viewBox "0 0 600 360" showing the setup, not the answer. Otherwise use "". Include "visual_alt": one plain-language sentence. Use a white background and black text. Never use scripts, external images, or links.
 - Return only JSON matching this schema. No prose, no markdown fences.
 
 Schema:
@@ -345,7 +345,7 @@ Rules:
 - Do not name the target concept in the prompt when that gives away the move.
 - Exactly four options, one correct, plausible distractors.
 - Give two graduated hints.
-- If the problem depends on a graph, chart, diagram, geometry, vectors, a circuit, or data, include a self-contained "visual_svg" with viewBox "0 0 600 360" and a one-sentence "visual_alt"; otherwise use empty strings. Never use scripts, external images, or links.
+- If the problem depends on a graph, chart, diagram, geometry, vectors, a circuit, or data, include a self-contained "visual_svg" with viewBox "0 0 600 360" and a one-sentence "visual_alt"; otherwise use empty strings. Use a white background and black text. Never use scripts, external images, or links.
 - Return only JSON: {"concept": "...", "prompt": "...", "options": ["...","...","...","..."], "correct_index": 0, "explanation": "...", "hints": ["...", "..."], "visual_svg": "", "visual_alt": ""}."#;
 
 const REASONING_SYSTEM: &str = r#"You maintain the private learner model for StudyBug. Read the learner's answers and update their reasoning profile.
@@ -558,7 +558,7 @@ fn mark_verified(brief: &mut ResearchBrief, seen: &BTreeSet<String>) {
 }
 
 fn question_schema_note() -> &'static str {
-    "Every question must have exactly four distinct options and correct_index 0 to 3. If the question depends on a graph, chart, diagram, geometry, vectors, a circuit, or data, include visual_svg as a self-contained SVG with viewBox 0 0 600 360 showing the setup, plus a one-sentence visual_alt. Otherwise use empty strings. Never use scripts, external images, or links."
+    "Every question must have exactly four distinct options and correct_index 0 to 3. If the question depends on a graph, chart, diagram, geometry, vectors, a circuit, or data, include visual_svg as a self-contained SVG with viewBox 0 0 600 360 showing the setup, plus a one-sentence visual_alt. Otherwise use empty strings. Use a white background and black text. Never use scripts, external images, or links."
 }
 
 #[async_trait]

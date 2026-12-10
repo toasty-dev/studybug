@@ -88,6 +88,9 @@ impl App {
         if let Some(error) = self.session_error.clone() {
             self.render_error(frame, area, &error);
         }
+        if let Some(preview) = self.diagram_preview.clone() {
+            self.render_diagram_preview(frame, area, &preview);
+        }
         if let Some(cursor) = self.cursor {
             frame.set_cursor_position(cursor);
         }
@@ -861,21 +864,29 @@ impl App {
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(theme::BORDER))
-            .title(Span::styled(" Diagram ", Style::default().fg(theme::MUTED)))
-            .style(Style::default().bg(theme::PANEL));
+            .title(Span::styled(
+                " Diagram ",
+                Style::default().fg(theme::DIAGRAM_TEXT),
+            ))
+            .style(Style::default().bg(theme::DIAGRAM_BG));
         let inner = block.inner(area);
         frame.render_widget(block, area);
+        self.hitboxes.push(Hitbox {
+            rect: area,
+            action: Action::OpenQuestionDiagram,
+        });
         if inner.width < 4 || inner.height == 0 {
             return;
         }
         if let Some(picker) = self.image_picker.clone() {
-            let key = hash_text(&question.visual_svg);
+            let prepared = visuals::whiteboard_svg(&question.visual_svg);
+            let key = hash_text(&prepared);
             if self
                 .question_visual_cache
                 .as_ref()
                 .is_none_or(|cache| cache.key != key)
             {
-                match visuals::rasterize(&question.visual_svg) {
+                match visuals::rasterize(&prepared) {
                     Ok(image) => {
                         let protocol = picker.new_resize_protocol(image);
                         self.question_visual_cache = Some(VisualCache { key, protocol });
@@ -901,7 +912,11 @@ impl App {
             "This question has a diagram, but this terminal cannot display images.".to_owned()
         };
         frame.render_widget(
-            Paragraph::new(text).style(Style::default().fg(theme::MUTED).bg(theme::PANEL)),
+            Paragraph::new(text).style(
+                Style::default()
+                    .fg(theme::DIAGRAM_TEXT)
+                    .bg(theme::DIAGRAM_BG),
+            ),
             inner,
         );
     }
@@ -1728,11 +1743,15 @@ impl App {
             .border_style(Style::default().fg(theme::BORDER))
             .title(Span::styled(
                 format!(" {title} "),
-                Style::default().fg(theme::MUTED),
+                Style::default().fg(theme::DIAGRAM_TEXT),
             ))
-            .style(Style::default().bg(theme::PANEL));
+            .style(Style::default().bg(theme::DIAGRAM_BG));
         let inner = block.inner(area);
         frame.render_widget(block, area);
+        self.hitboxes.push(Hitbox {
+            rect: area,
+            action: Action::OpenMapDiagram,
+        });
         if inner.width < 4 || inner.height < 3 {
             return;
         }
@@ -1770,14 +1789,16 @@ impl App {
         };
         let scroll = u16::try_from(self.visual_scroll).unwrap_or(u16::MAX);
         frame.render_widget(
-            Paragraph::new(text)
-                .scroll((scroll, 0))
-                .style(Style::default().bg(theme::PANEL)),
+            Paragraph::new(text).scroll((scroll, 0)).style(
+                Style::default()
+                    .fg(theme::DIAGRAM_TEXT)
+                    .bg(theme::DIAGRAM_BG),
+            ),
             inner,
         );
     }
 
-    fn visual_svg(&self) -> Option<String> {
+    pub(super) fn visual_svg(&self) -> Option<String> {
         match self.visual_mode {
             VisualMode::Lesson => self.map_lesson.as_ref().map(visuals::lesson_flow_svg),
             VisualMode::Subjects => Some(visuals::subject_graph_svg(
@@ -1790,7 +1811,7 @@ impl App {
         }
     }
 
-    fn visual_ascii(&self) -> String {
+    pub(super) fn visual_ascii(&self) -> String {
         match self.visual_mode {
             VisualMode::Lesson => self.map_lesson.as_ref().map_or_else(
                 || "No lesson plan yet. Finish measuring to build the lesson flow.".to_owned(),
@@ -2193,6 +2214,104 @@ impl App {
             ButtonKind::Secondary,
             true,
             Action::PickerCancel,
+        );
+    }
+
+    fn render_diagram_preview(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        preview: &super::app::DiagramPreview,
+    ) {
+        let rect = centered(
+            area,
+            area.width.saturating_sub(8).min(150),
+            area.height.saturating_sub(6).min(60),
+        );
+        frame.render_widget(Clear, rect);
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::DIAGRAM_TEXT))
+            .title(Span::styled(
+                format!(" {} ", preview.title),
+                Style::default().fg(theme::DIAGRAM_TEXT),
+            ))
+            .style(Style::default().bg(theme::DIAGRAM_BG));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+        if inner.width < 4 || inner.height < 5 {
+            return;
+        }
+        let image_area = Rect {
+            x: inner.x,
+            y: inner.y,
+            width: inner.width,
+            height: inner.height.saturating_sub(4),
+        };
+        let prepared = visuals::whiteboard_svg(&preview.svg);
+        let mut rendered = false;
+        if let Some(picker) = self.image_picker.clone() {
+            let key = hash_text(&prepared);
+            if self
+                .diagram_preview_cache
+                .as_ref()
+                .is_none_or(|cache| cache.key != key)
+            {
+                match visuals::rasterize(&prepared) {
+                    Ok(image) => {
+                        let protocol = picker.new_resize_protocol(image);
+                        self.diagram_preview_cache = Some(VisualCache { key, protocol });
+                        self.diagram_preview_error = None;
+                    }
+                    Err(error) => {
+                        self.diagram_preview_cache = None;
+                        self.diagram_preview_error = Some(format!("{error:#}"));
+                    }
+                }
+            }
+            if let Some(cache) = self.diagram_preview_cache.as_mut() {
+                frame.render_widget(
+                    Block::new().style(Style::default().bg(theme::DIAGRAM_BG)),
+                    image_area,
+                );
+                frame.render_stateful_widget(
+                    StatefulImage::default(),
+                    image_area,
+                    &mut cache.protocol,
+                );
+                rendered = true;
+            }
+        }
+        if !rendered {
+            let text = if let Some(error) = &self.diagram_preview_error {
+                format!("The diagram could not be rendered.\n{error}")
+            } else if !preview.alt.trim().is_empty() {
+                preview.alt.clone()
+            } else {
+                "This terminal cannot display image previews.".to_owned()
+            };
+            frame.render_widget(
+                Paragraph::new(text).style(
+                    Style::default()
+                        .fg(theme::DIAGRAM_TEXT)
+                        .bg(theme::DIAGRAM_BG),
+                ),
+                image_area,
+            );
+        }
+        self.modal_button(
+            frame,
+            Rect {
+                x: inner.x,
+                y: inner.bottom() - 3,
+                width: inner.width.min(18),
+                height: 3,
+            },
+            "Close",
+            ButtonKind::Secondary,
+            true,
+            Action::CloseDiagramPreview,
         );
     }
 

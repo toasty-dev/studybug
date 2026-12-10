@@ -14,3 +14,5 @@ pub const PANEL: Color = Color::Rgb(24, 28, 35);
 pub const PANEL_RAISED: Color = Color::Rgb(33, 38, 47);
 pub const SELECTED: Color = Color::Rgb(45, 53, 65);
 pub const BORDER: Color = Color::Rgb(55, 63, 74);
+pub const DIAGRAM_BG: Color = Color::Rgb(255, 255, 255);
+pub const DIAGRAM_TEXT: Color = Color::Rgb(0, 0, 0);

@@ -406,6 +406,25 @@ mod tests {
         let text = screen(&mut app, 120, 40);
         assert!(text.contains("Diagram"));
         assert!(text.contains("velocity against time graph"));
+        let hit = app
+            .hitboxes
+            .iter()
+            .find(|hit| matches!(hit.action, Action::OpenQuestionDiagram))
+            .cloned()
+            .expect("diagram preview hitbox");
+        let mouse = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: hit.rect.x + 2,
+            row: hit.rect.y + 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.handle_ui_event(UiEvent::Input(Event::Mouse(mouse)));
+        assert!(app.diagram_preview.is_some());
+        let text = screen(&mut app, 120, 40);
+        assert!(text.contains("Question diagram"));
+        assert!(text.contains("Close"));
+        key(&mut app, KeyCode::Esc);
+        assert!(app.diagram_preview.is_none());
     }
 
     #[tokio::test]

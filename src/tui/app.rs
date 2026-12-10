@@ -103,6 +103,9 @@ pub(super) enum Action {
     ConfirmFinish,
     DeleteSelected,
     ConfirmDelete,
+    OpenMapDiagram,
+    OpenQuestionDiagram,
+    CloseDiagramPreview,
     CancelModal,
     NewLesson,
     MorePractice,
@@ -144,6 +147,13 @@ pub(super) enum VisualMode {
 pub(super) struct VisualCache {
     pub key: u64,
     pub protocol: StatefulProtocol,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct DiagramPreview {
+    pub title: String,
+    pub svg: String,
+    pub alt: String,
 }
 
 #[derive(Clone, Debug)]
@@ -354,6 +364,9 @@ pub(super) struct App {
     pub visual_error: Option<String>,
     pub question_visual_cache: Option<VisualCache>,
     pub question_visual_error: Option<String>,
+    pub diagram_preview: Option<DiagramPreview>,
+    pub diagram_preview_cache: Option<VisualCache>,
+    pub diagram_preview_error: Option<String>,
     pub visual_scroll: usize,
     pub map_visual_rect: Option<Rect>,
     pub image_picker: Option<Picker>,
@@ -470,6 +483,9 @@ impl App {
             visual_error: None,
             question_visual_cache: None,
             question_visual_error: None,
+            diagram_preview: None,
+            diagram_preview_cache: None,
+            diagram_preview_error: None,
             visual_scroll: 0,
             map_visual_rect: None,
             image_picker,
@@ -635,6 +651,12 @@ impl App {
                 KeyCode::Enter => self.handle_action(Action::ConfirmDelete),
                 KeyCode::Esc => self.confirm_delete = None,
                 _ => {}
+            }
+            return;
+        }
+        if self.diagram_preview.is_some() {
+            if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
+                self.diagram_preview = None;
             }
             return;
         }
@@ -871,6 +893,7 @@ impl App {
                 if self.picker.is_some()
                     || self.confirm_finish
                     || self.confirm_delete.is_some()
+                    || self.diagram_preview.is_some()
                     || self.session_error.is_some()
                 {
                     let point = (mouse.column, mouse.row);
@@ -1083,9 +1106,13 @@ impl App {
             }
             Action::DeleteSelected => self.request_delete_selected(),
             Action::ConfirmDelete => self.confirm_delete_selected(),
+            Action::OpenMapDiagram => self.open_map_diagram(),
+            Action::OpenQuestionDiagram => self.open_question_diagram(),
+            Action::CloseDiagramPreview => self.diagram_preview = None,
             Action::CancelModal => {
                 self.confirm_finish = false;
                 self.confirm_delete = None;
+                self.diagram_preview = None;
                 self.picker = None;
             }
             Action::NewLesson => {
@@ -1420,6 +1447,39 @@ impl App {
             }
             Err(error) => self.toast(format!("Could not load the lesson: {error:#}")),
         }
+    }
+
+    fn open_map_diagram(&mut self) {
+        let Some(svg) = self.visual_svg() else {
+            return;
+        };
+        let title = match self.visual_mode {
+            VisualMode::Lesson => "Lesson flow",
+            VisualMode::Subjects => "Subject graph",
+        };
+        self.diagram_preview_cache = None;
+        self.diagram_preview_error = None;
+        self.diagram_preview = Some(DiagramPreview {
+            title: title.to_owned(),
+            svg,
+            alt: self.visual_ascii(),
+        });
+    }
+
+    fn open_question_diagram(&mut self) {
+        let Some(question) = self.view.as_ref().and_then(|view| view.question.as_ref()) else {
+            return;
+        };
+        if question.visual_svg.trim().is_empty() {
+            return;
+        }
+        self.diagram_preview_cache = None;
+        self.diagram_preview_error = None;
+        self.diagram_preview = Some(DiagramPreview {
+            title: "Question diagram".to_owned(),
+            svg: question.visual_svg.clone(),
+            alt: question.visual_alt.clone(),
+        });
     }
 
     fn request_delete_selected(&mut self) {
