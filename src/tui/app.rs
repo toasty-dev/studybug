@@ -3,7 +3,7 @@ use crate::config::{Config, Paths, ProviderConfig, ResolvedProvider, Secrets};
 use crate::graph::{self, SubjectGraph};
 use crate::import::read_lesson_file;
 use crate::llm::LlmClient;
-use crate::model::{AnswerStats, LessonState, LessonSummary, Phase, SubjectChoice};
+use crate::model::{AnswerStats, LessonState, LessonSummary, Phase, QuestionRecord, SubjectChoice};
 use crate::session::{Command, SessionEvent, SessionView, spawn_session};
 use crate::store::{Store, short_time};
 use crate::text::PushFormat;
@@ -121,11 +121,14 @@ pub(super) enum Action {
     OpenMapDiagram,
     OpenQuestionDiagram,
     CloseDiagramPreview,
+    HistoryQuestion(usize),
+    CloseHistoryPreview,
     CloseCommandHelp,
     EffortSet(usize),
     ToggleDictation,
     CancelModal,
     NewLesson,
+    NextLesson,
     MorePractice,
     StartLesson,
     AttachFiles,
@@ -172,6 +175,7 @@ pub(super) struct DiagramPreview {
     pub title: String,
     pub svg: String,
     pub alt: String,
+    pub zoom: f32,
 }
 
 #[derive(Clone, Debug)]
@@ -247,6 +251,21 @@ impl SettingsForm {
             api_key: TextInput::masked("stored locally"),
             dictation_enabled,
             mcp,
+        }
+    }
+
+    pub(super) fn field(&self, field: SettingsField) -> Option<&TextInput> {
+        match field {
+            SettingsField::Workspace => Some(&self.workspace),
+            SettingsField::Provider => Some(&self.provider),
+            SettingsField::Kind => Some(&self.kind),
+            SettingsField::BaseUrl => Some(&self.base_url),
+            SettingsField::Model => Some(&self.model),
+            SettingsField::KeyEnv => Some(&self.key_env),
+            SettingsField::KeyFile => Some(&self.key_file),
+            SettingsField::ApiKey => Some(&self.api_key),
+            SettingsField::Mcp => Some(&self.mcp),
+            SettingsField::Effort | SettingsField::Dictation => None,
         }
     }
 
@@ -394,7 +413,12 @@ pub(super) struct App {
     pub map_selected: usize,
     pub map_detail: String,
     pub map_scroll: usize,
-    pub map_lesson: Option<LessonState>,
+    pub map_lessons: Vec<LessonState>,
+    pub map_zoom: f32,
+    pub map_pan: (f32, f32),
+    pub dragging_map: bool,
+    pub map_drag_distance: f32,
+    pub map_last_mouse: (u16, u16),
     pub visual_mode: VisualMode,
     pub visual_cache: Option<VisualCache>,
     pub visual_error: Option<String>,
@@ -403,6 +427,8 @@ pub(super) struct App {
     pub diagram_preview: Option<DiagramPreview>,
     pub diagram_preview_cache: Option<VisualCache>,
     pub diagram_preview_error: Option<String>,
+    pub history_preview: Option<QuestionRecord>,
+    pub history_preview_scroll: usize,
     pub command_help: Option<String>,
     pub dictation_target: Option<Focus>,
     pub dictation_recorder: Option<crate::dictation::Recorder>,
@@ -427,6 +453,7 @@ pub(super) struct App {
     pub slider_rect: Option<Rect>,
     pub slider_bar_rect: Option<Rect>,
     pub dragging_slider: bool,
+    pub dragging_text: bool,
     pub cursor: Option<(u16, u16)>,
     pub mouse_pos: (u16, u16),
     pub library_list_rect: Option<Rect>,
@@ -521,7 +548,12 @@ impl App {
             map_selected: 0,
             map_detail: String::new(),
             map_scroll: 0,
-            map_lesson: None,
+            map_lessons: Vec::new(),
+            map_zoom: 1.0,
+            map_pan: (0.0, 0.0),
+            dragging_map: false,
+            map_drag_distance: 0.0,
+            map_last_mouse: (0, 0),
             visual_mode: VisualMode::Lesson,
             visual_cache: None,
             visual_error: None,
@@ -530,6 +562,8 @@ impl App {
             diagram_preview: None,
             diagram_preview_cache: None,
             diagram_preview_error: None,
+            history_preview: None,
+            history_preview_scroll: 0,
             command_help: None,
             dictation_target: None,
             dictation_recorder: None,
@@ -554,6 +588,7 @@ impl App {
             slider_rect: None,
             slider_bar_rect: None,
             dragging_slider: false,
+            dragging_text: false,
             cursor: None,
             mouse_pos: (0, 0),
             library_list_rect: None,
@@ -845,6 +880,26 @@ impl App {
             }
             return;
         }
+        if self.history_preview.is_some() {
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter => self.history_preview = None,
+                KeyCode::Up => {
+                    self.history_preview_scroll = self.history_preview_scroll.saturating_sub(1);
+                }
+                KeyCode::Down => {
+                    self.history_preview_scroll = self.history_preview_scroll.saturating_add(1);
+                }
+                KeyCode::PageUp => {
+                    self.history_preview_scroll = self.history_preview_scroll.saturating_sub(8);
+                }
+                KeyCode::PageDown => {
+                    self.history_preview_scroll = self.history_preview_scroll.saturating_add(8);
+                }
+                KeyCode::Home => self.history_preview_scroll = 0,
+                _ => {}
+            }
+            return;
+        }
         if self.command_help.is_some() {
             if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
                 self.command_help = None;
@@ -1124,15 +1179,76 @@ impl App {
         }
     }
 
+    fn text_input_at(&self, point: (u16, u16)) -> Option<Focus> {
+        if self.tab == Tab::Study && self.view.is_none() && self.goal.contains(point) {
+            return Some(Focus::Goal);
+        }
+        if self.tab == Tab::Study
+            && self
+                .view
+                .as_ref()
+                .is_some_and(|view| view.question.is_some())
+            && self.thinking.contains(point)
+        {
+            return Some(Focus::Thinking);
+        }
+        if self.tab == Tab::Settings {
+            for field in SettingsField::ALL {
+                if self
+                    .settings
+                    .field(field)
+                    .is_some_and(|input| input.contains(point))
+                {
+                    return Some(Focus::Setting(field));
+                }
+            }
+        }
+        None
+    }
+
+    fn input_mut(&mut self, focus: Focus) -> Option<&mut TextInput> {
+        match focus {
+            Focus::Goal => Some(&mut self.goal),
+            Focus::Thinking => Some(&mut self.thinking),
+            Focus::Setting(field) => self.settings.field_mut(field),
+            Focus::None => None,
+        }
+    }
+
     fn handle_mouse(&mut self, mouse: MouseEvent) {
         self.mouse_pos = (mouse.column, mouse.row);
+        if matches!(
+            mouse.kind,
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
+        ) {
+            if let Some(preview) = self.diagram_preview.as_mut() {
+                if matches!(mouse.kind, MouseEventKind::ScrollUp) {
+                    preview.zoom = (preview.zoom * 1.15).min(4.0);
+                } else {
+                    preview.zoom = (preview.zoom / 1.15).max(0.5);
+                }
+                self.diagram_preview_cache = None;
+                return;
+            }
+            if self.history_preview.is_some() {
+                let step = if matches!(mouse.kind, MouseEventKind::ScrollUp) {
+                    -2
+                } else {
+                    2
+                };
+                self.history_preview_scroll = scroll_by(self.history_preview_scroll, step);
+                return;
+            }
+        }
         match mouse.kind {
             MouseEventKind::Down(MouseButton::Left) => {
                 self.dragging_slider = false;
+                self.dragging_text = false;
                 if self.picker.is_some()
                     || self.confirm_finish
                     || self.confirm_delete.is_some()
                     || self.diagram_preview.is_some()
+                    || self.history_preview.is_some()
                     || self.command_help.is_some()
                     || self.session_error.is_some()
                 {
@@ -1148,14 +1264,38 @@ impl App {
                     }
                     return;
                 }
+                let point = (mouse.column, mouse.row);
+                if let Some(focus) = self.text_input_at(point) {
+                    if self.focus != focus
+                        && let Some(previous) = self.input_mut(self.focus)
+                    {
+                        previous.clear_selection();
+                    }
+                    self.focus = focus;
+                    self.dragging_text = true;
+                    if let Some(input) = self.input_mut(focus) {
+                        input.set_cursor_from_point(mouse.column, mouse.row, false);
+                    }
+                    return;
+                }
+                if self.tab == Tab::Map
+                    && self.image_picker.is_some()
+                    && self
+                        .map_visual_rect
+                        .is_some_and(|rect| contains(rect, point))
+                {
+                    self.dragging_map = true;
+                    self.map_drag_distance = 0.0;
+                    self.map_last_mouse = point;
+                    return;
+                }
                 if let Some(rect) = self.slider_rect
-                    && contains(rect, (mouse.column, mouse.row))
+                    && contains(rect, point)
                 {
                     self.dragging_slider = true;
                     self.set_confidence_from_x(mouse.column);
                     return;
                 }
-                let point = (mouse.column, mouse.row);
                 if let Some(hit) = self
                     .hitboxes
                     .iter()
@@ -1165,14 +1305,35 @@ impl App {
                     let action = hit.action.clone();
                     self.handle_action(action);
                 } else {
+                    if let Some(input) = self.input_mut(self.focus) {
+                        input.clear_selection();
+                    }
                     self.focus = Focus::None;
                 }
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.dragging_text => {
+                if let Some(input) = self.input_mut(self.focus) {
+                    input.set_cursor_from_point(mouse.column, mouse.row, true);
+                }
+            }
+            MouseEventKind::Drag(MouseButton::Left) if self.dragging_map => {
+                let dx = f32::from(mouse.column) - f32::from(self.map_last_mouse.0);
+                let dy = f32::from(mouse.row) - f32::from(self.map_last_mouse.1);
+                self.map_pan.0 -= dx * 18.0 / self.map_zoom;
+                self.map_pan.1 -= dy * 24.0 / self.map_zoom;
+                self.map_drag_distance += dx.abs() + dy.abs();
+                self.map_last_mouse = (mouse.column, mouse.row);
             }
             MouseEventKind::Drag(MouseButton::Left) if self.dragging_slider => {
                 self.set_confidence_from_x(mouse.column);
             }
             MouseEventKind::Up(MouseButton::Left) => {
+                if self.dragging_map && self.map_drag_distance < 2.0 {
+                    self.open_map_diagram();
+                }
                 self.dragging_slider = false;
+                self.dragging_text = false;
+                self.dragging_map = false;
             }
             MouseEventKind::ScrollUp => self.scroll_active(-1),
             MouseEventKind::ScrollDown => self.scroll_active(1),
@@ -1255,9 +1416,16 @@ impl App {
                 } else if self
                     .map_visual_rect
                     .is_some_and(|rect| contains(rect, self.mouse_pos))
-                    && self.image_picker.is_none()
                 {
-                    self.visual_scroll = scroll_by(self.visual_scroll, step);
+                    if self.image_picker.is_some() {
+                        if direction < 0 {
+                            self.map_zoom = (self.map_zoom * 1.12).min(4.0);
+                        } else {
+                            self.map_zoom = (self.map_zoom / 1.12).max(0.35);
+                        }
+                    } else {
+                        self.visual_scroll = scroll_by(self.visual_scroll, step);
+                    }
                 } else {
                     self.map_scroll = scroll_by(self.map_scroll, step);
                 }
@@ -1349,6 +1517,18 @@ impl App {
             Action::OpenMapDiagram => self.open_map_diagram(),
             Action::OpenQuestionDiagram => self.open_question_diagram(),
             Action::CloseDiagramPreview => self.diagram_preview = None,
+            Action::HistoryQuestion(index) => {
+                if let Some(record) = self
+                    .view
+                    .as_ref()
+                    .and_then(|view| view.history.get(index))
+                    .cloned()
+                {
+                    self.history_preview = Some(record);
+                    self.history_preview_scroll = 0;
+                }
+            }
+            Action::CloseHistoryPreview => self.history_preview = None,
             Action::CloseCommandHelp => self.command_help = None,
             Action::EffortSet(index) => {
                 self.settings.effort_index = index.min(EFFORT_LEVELS.len() - 1);
@@ -1377,6 +1557,15 @@ impl App {
                 self.tab = Tab::Study;
                 self.focus = Focus::Goal;
                 self.refresh_library().ok();
+            }
+            Action::NextLesson => {
+                if let Some(path) = self
+                    .view
+                    .as_ref()
+                    .and_then(|view| view.next_lesson_path.clone())
+                {
+                    self.resume_lesson(&path);
+                }
             }
             Action::MorePractice => {
                 self.send_command(Command::MorePractice, "Building a fresh practice set...");
@@ -1930,9 +2119,7 @@ impl App {
     }
 
     fn open_map_diagram(&mut self) {
-        let Some(svg) = self.visual_svg() else {
-            return;
-        };
+        let svg = self.visual_svg();
         let title = match self.visual_mode {
             VisualMode::Lesson => "Lesson flow",
             VisualMode::Subjects => "Subject graph",
@@ -1943,6 +2130,7 @@ impl App {
             title: title.to_owned(),
             svg,
             alt: self.visual_ascii(),
+            zoom: 1.0,
         });
     }
 
@@ -1964,6 +2152,7 @@ impl App {
             title: "Question diagram".to_owned(),
             svg,
             alt: question.visual_alt().to_owned(),
+            zoom: 1.0,
         });
     }
 
@@ -2320,14 +2509,19 @@ impl App {
         if self.graph.nodes.is_empty() {
             return;
         }
-        self.map_selected = index.min(self.graph.nodes.len() - 1);
+        let index = index.min(self.graph.nodes.len() - 1);
+        if self.map_selected != index {
+            self.map_zoom = 1.0;
+            self.map_pan = (0.0, 0.0);
+        }
+        self.map_selected = index;
         self.load_map_detail();
     }
 
     fn load_map_detail(&mut self) {
         self.map_detail.clear();
         self.map_scroll = 0;
-        self.map_lesson = None;
+        self.map_lessons.clear();
         let Some(node) = self.graph.nodes.get(self.map_selected).cloned() else {
             return;
         };
@@ -2390,30 +2584,48 @@ impl App {
             }
             out.push('\n');
         }
-        if let Ok(lessons) = self.store.list_lessons()
-            && let Some(summary) = lessons
+        if let Ok(lessons) = self.store.list_lessons() {
+            for summary in lessons
                 .iter()
-                .find(|lesson| lesson.subject_slug == node.slug)
-            && let Ok(lesson) = self.store.load_lesson_at(&summary.path)
-        {
-            out.push_str("## Concept map\n\n");
-            if let Some(plan) = &lesson.plan {
-                for step in &plan.steps {
-                    out.push_format(format_args!("- **{}**", step.concept));
-                    if !step.depends_on.is_empty() {
-                        out.push_format(format_args!(
-                            " · depends on {}",
-                            step.depends_on.join(", ")
-                        ));
-                    }
-                    out.push('\n');
-                }
-            } else if let Some(measure) = &lesson.measure {
-                for concept in &measure.concepts {
-                    out.push_format(format_args!("- {}\n", concept.name));
+                .filter(|lesson| lesson.subject_slug == node.slug)
+            {
+                if let Ok(lesson) = self.store.load_lesson_at(&summary.path) {
+                    self.map_lessons.push(lesson);
                 }
             }
-            out.push('\n');
+            self.map_lessons
+                .sort_by(|left, right| left.created.cmp(&right.created));
+            if !self.map_lessons.is_empty() {
+                out.push_str("## Lessons\n\n");
+                for lesson in &self.map_lessons {
+                    out.push_format(format_args!(
+                        "- **{}** · {}\n",
+                        lesson.title,
+                        lesson.student_state()
+                    ));
+                }
+                out.push('\n');
+                out.push_str("## Concept map\n\n");
+                for lesson in &self.map_lessons {
+                    if let Some(plan) = &lesson.plan {
+                        for step in &plan.steps {
+                            out.push_format(format_args!("- **{}**", step.concept));
+                            if !step.depends_on.is_empty() {
+                                out.push_format(format_args!(
+                                    " · depends on {}",
+                                    step.depends_on.join(", ")
+                                ));
+                            }
+                            out.push('\n');
+                        }
+                    } else if let Some(measure) = &lesson.measure {
+                        for concept in &measure.concepts {
+                            out.push_format(format_args!("- {}\n", concept.name));
+                        }
+                    }
+                }
+                out.push('\n');
+            }
         }
         self.map_detail = out;
     }

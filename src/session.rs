@@ -29,6 +29,8 @@ pub struct SessionView {
     pub has_plan: bool,
     pub lesson_path: PathBuf,
     pub history: Vec<QuestionRecord>,
+    pub next_lesson_title: Option<String>,
+    pub next_lesson_path: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -236,18 +238,55 @@ impl SessionController {
             context: self.context(),
             measure_summary,
             research,
+            allow_split: self.lesson.split_allowed,
         };
         let mut plan = self.tutor.plan(request).await?;
         let title = crate::model::lesson_title_from_plan(&plan);
         plan.title.clone_from(&title);
         self.lesson.title = title;
         self.lesson.next_goals.clone_from(&plan.next_goals);
+        let outlines = if self.lesson.split_allowed && self.lesson.followups.is_empty() {
+            plan.followups.clone()
+        } else {
+            Vec::new()
+        };
+        if !outlines.is_empty() {
+            self.lesson.followups = self.create_followups(&outlines)?;
+        }
         self.lesson.plan = Some(plan);
         self.lesson.teach = TeachState::default();
         self.lesson.phase = Phase::Teach;
         self.lesson.notes.push("Lesson plan created.".to_owned());
         self.save()?;
         self.send_teach_view().await
+    }
+
+    fn create_followups(&self, outlines: &[crate::model::LessonOutline]) -> Result<Vec<String>> {
+        if outlines.is_empty() {
+            return Ok(Vec::new());
+        }
+        let (subject, _) = self
+            .store
+            .find_or_create_subject(&self.lesson.subject_title, "")?;
+        let mut ids = Vec::with_capacity(outlines.len());
+        for outline in outlines {
+            let mut next = self
+                .store
+                .create_lesson(&subject, &outline.goal, &outline.title)?;
+            next.split_allowed = false;
+            next.notes.push(format!(
+                "Follow-up to {}: {}",
+                self.lesson.title,
+                outline.scope.trim()
+            ));
+            if let Some(imported) = &self.imported {
+                self.store
+                    .attach_import(&mut next, "Series source", imported)?;
+            }
+            self.store.save_lesson(&next)?;
+            ids.push(next.id);
+        }
+        Ok(ids)
     }
 
     async fn send_measure_view(&mut self) -> Result<()> {
@@ -1181,6 +1220,19 @@ impl SessionController {
                 body.push('\n');
             }
         }
+        let mut next_lessons = Vec::new();
+        for id in &self.lesson.followups {
+            if let Ok(next) = self.store.load_lesson(id) {
+                next_lessons.push(next);
+            }
+        }
+        if !next_lessons.is_empty() {
+            body.push_str("### Up next\n\n");
+            for next in &next_lessons {
+                body.push_format(format_args!("- {}\n", next.title));
+            }
+            body.push('\n');
+        }
         let path = self.store.lesson_dir(&self.lesson);
         body.push_format(format_args!(
             "### Files\n\n`{}`\n\nYour transcript, lesson plan, questions, and resources are saved there.",
@@ -1190,6 +1242,10 @@ impl SessionController {
         view.done = true;
         view.can_finish = false;
         view.hint_available = false;
+        if let Some(next) = next_lessons.first() {
+            view.next_lesson_title = Some(next.title.clone());
+            view.next_lesson_path = Some(self.store.lesson_dir(next));
+        }
         self.send_view(view).await;
         Ok(())
     }
@@ -1216,6 +1272,8 @@ impl SessionController {
             has_plan: self.lesson.plan.is_some(),
             lesson_path: self.store.lesson_dir(&self.lesson),
             history: self.lesson.answers.iter().rev().take(30).cloned().collect(),
+            next_lesson_title: None,
+            next_lesson_path: None,
         }
     }
 
@@ -1258,6 +1316,7 @@ impl SessionController {
             correct: question.correct_index == chosen,
             confidence,
             thinking: thinking.to_owned(),
+            formulas: question.formulas.clone(),
             explanation: question.explanation.clone(),
             feedback: String::new(),
             hints_used,
@@ -1449,6 +1508,7 @@ mod tests {
             explanation: "Because alpha is the invariant.".to_owned(),
             concept: concept.to_owned(),
             hints: vec!["Look at the invariant.".to_owned()],
+            formulas: Vec::new(),
             difficulty: 1,
             visual: None,
             visual_svg: String::new(),
@@ -1529,6 +1589,11 @@ mod tests {
                 }],
                 practice_focus: vec!["foundations".to_owned()],
                 next_goals: vec!["Practise transfer.".to_owned()],
+                followups: vec![crate::model::LessonOutline {
+                    title: "Eigenvectors".to_owned(),
+                    goal: "Understand eigenvectors".to_owned(),
+                    scope: "The next topic in the series.".to_owned(),
+                }],
             })
         }
 
@@ -1731,6 +1796,8 @@ mod tests {
         let view = next_view(&mut events_rx).await;
         assert!(view.done);
         assert_eq!(view.phase, Phase::Done);
+        assert_eq!(view.next_lesson_title.as_deref(), Some("Eigenvectors"));
+        assert!(view.next_lesson_path.is_some());
 
         let saved = store.load_lesson(&lesson.id).unwrap();
         assert_eq!(saved.phase, Phase::Done);

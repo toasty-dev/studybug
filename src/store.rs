@@ -245,6 +245,8 @@ impl Store {
             imported_files: Vec::new(),
             notes: Vec::new(),
             next_goals: Vec::new(),
+            followups: Vec::new(),
+            split_allowed: true,
         };
         self.save_lesson(&lesson)?;
         Ok(lesson)
@@ -1054,6 +1056,7 @@ mod tests {
             correct: true,
             confidence: 70,
             thinking: "Because.".to_owned(),
+            formulas: Vec::new(),
             explanation: "It is a grid.".to_owned(),
             feedback: String::new(),
             hints_used: 0,

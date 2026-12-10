@@ -23,6 +23,7 @@ const ERROR: &str = "#a11d1d";
 const CHART_COLORS: [&str; 6] = [
     "#1f4e79", "#a11d1d", "#1b6e32", "#8a5a00", "#5b2a86", "#006b5c",
 ];
+const BAND_COLUMNS: usize = 5;
 
 pub fn question_visual_svg(question: &QuestionSpec) -> Result<Option<String>> {
     if let Some(visual) = &question.visual {
@@ -42,7 +43,140 @@ fn structured_visual_svg(visual: &QuestionVisual) -> Result<String> {
         VisualKind::NumberLine => number_line_svg(visual),
         VisualKind::Vectors => Ok(vectors_svg(visual)),
         VisualKind::Bars => Ok(bars_svg(visual)),
+        VisualKind::Flowchart => Ok(flowchart_svg(visual)),
     }
+}
+
+fn flowchart_svg(visual: &QuestionVisual) -> String {
+    let count = visual.nodes.len();
+    let index: std::collections::BTreeMap<&str, usize> = visual
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| (node.id.as_str(), index))
+        .collect();
+    let mut levels = vec![0_usize; count];
+    for _ in 0..count {
+        let mut changed = false;
+        for edge in &visual.edges {
+            let (Some(&from), Some(&to)) =
+                (index.get(edge.from.as_str()), index.get(edge.to.as_str()))
+            else {
+                continue;
+            };
+            if levels[to] < levels[from].saturating_add(1) && levels[from] < count - 1 {
+                levels[to] = levels[from] + 1;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let columns = levels.iter().max().map_or(1, |level| level + 1);
+    let mut rows = vec![0_usize; columns];
+    for level in &levels {
+        rows[*level] += 1;
+    }
+    let max_rows = rows.iter().copied().max().unwrap_or(1);
+    let node_w = 220_i32;
+    let node_h = 92_i32;
+    let column_gap = 74_i32;
+    let row_gap = 34_i32;
+    let margin = 54_i32;
+    let top = 110_i32;
+    let width = u32::try_from(
+        margin * 2
+            + i32::try_from(columns).unwrap_or(1) * node_w
+            + i32::try_from(columns.saturating_sub(1)).unwrap_or(0) * column_gap,
+    )
+    .unwrap_or(1200)
+    .max(1000);
+    let height = u32::try_from(
+        top + i32::try_from(max_rows).unwrap_or(1) * node_h
+            + i32::try_from(max_rows.saturating_sub(1)).unwrap_or(0) * row_gap
+            + margin,
+    )
+    .unwrap_or(700)
+    .max(420);
+    let mut out = svg_header(width, height);
+    if !visual.title.trim().is_empty() {
+        out.push_format(format_args!(
+            "<text x=\"{margin}\" y=\"50\" class=\"title\">{}</text>",
+            escape(&visual.title)
+        ));
+    }
+    let mut next_row = vec![0_usize; columns];
+    let mut positions = vec![(0_i32, 0_i32); count];
+    for (index, level) in levels.iter().enumerate() {
+        let row = next_row[*level];
+        next_row[*level] += 1;
+        let x = margin + i32::try_from(*level).unwrap_or(0) * (node_w + column_gap);
+        let centered_row = i32::try_from(row).unwrap_or(0)
+            + i32::try_from(max_rows.saturating_sub(rows[*level])).unwrap_or(0) / 2;
+        let y = top + centered_row * (node_h + row_gap);
+        positions[index] = (x, y);
+    }
+    for edge in &visual.edges {
+        let (Some(&from), Some(&to)) = (index.get(edge.from.as_str()), index.get(edge.to.as_str()))
+        else {
+            continue;
+        };
+        let (x1, y1) = positions[from];
+        let (x2, y2) = positions[to];
+        let start_x = x1 + node_w;
+        let start_y = y1 + node_h / 2;
+        let end_x = x2;
+        let end_y = y2 + node_h / 2;
+        if start_x <= end_x {
+            out.push_format(format_args!(
+                "<path d=\"M {start_x} {start_y} C {} {start_y}, {} {end_y}, {end_x} {end_y}\" fill=\"none\" stroke=\"{FAINT}\" stroke-width=\"2\" marker-end=\"url(#arrow)\"/>",
+                start_x + (end_x - start_x) / 2,
+                end_x - (end_x - start_x) / 2
+            ));
+        } else {
+            let side = if start_y < end_y { 1 } else { -1 };
+            out.push_format(format_args!(
+                "<path d=\"M {start_x} {start_y} C {} {}, {} {}, {end_x} {end_y}\" fill=\"none\" stroke=\"{FAINT}\" stroke-width=\"2\" marker-end=\"url(#arrow)\"/>",
+                start_x + 46,
+                start_y + side * 46,
+                end_x - 46,
+                end_y - side * 46
+            ));
+        }
+        if !edge.label.trim().is_empty() {
+            let mx = (x1 + node_w + x2) / 2;
+            let my = i32::midpoint(y1, y2) + node_h / 2;
+            out.push_format(format_args!(
+                "<text x=\"{mx}\" y=\"{my}\" text-anchor=\"middle\" class=\"edge\">{}</text>",
+                escape(&truncate(&edge.label, 28))
+            ));
+        }
+    }
+    for (index, node) in visual.nodes.iter().enumerate() {
+        let (x, y) = positions[index];
+        out.push_format(format_args!(
+            "<rect x=\"{x}\" y=\"{y}\" width=\"{node_w}\" height=\"{node_h}\" rx=\"12\" fill=\"{PANEL}\" stroke=\"{BORDER}\"/>"
+        ));
+        for (line, text) in wrap(&node.label, 26).into_iter().take(2).enumerate() {
+            out.push_format(format_args!(
+                "<text x=\"{}\" y=\"{}\" class=\"node-title\">{}</text>",
+                x + 14,
+                y + 28 + i32::try_from(line).unwrap_or(0) * 20,
+                escape(&text)
+            ));
+        }
+        for (line, text) in wrap(&node.detail, 34).into_iter().take(2).enumerate() {
+            out.push_format(format_args!(
+                "<text x=\"{}\" y=\"{}\" class=\"body\">{}</text>",
+                x + 14,
+                y + 62 + i32::try_from(line).unwrap_or(0) * 17,
+                escape(&text)
+            ));
+        }
+    }
+    out.push_str("</svg>");
+    out
 }
 
 fn chart_header(width: u32, height: u32, title: &str) -> String {
@@ -502,6 +636,255 @@ pub fn lesson_flow_svg(lesson: &LessonState) -> String {
     out
 }
 
+/// Render every lesson in a subject as an expanding dependency map.
+pub fn lesson_network_svg(
+    lessons: &[LessonState],
+    focus_id: Option<&str>,
+    zoom: f32,
+    pan_x: f32,
+    pan_y: f32,
+) -> String {
+    if lessons.is_empty() {
+        return placeholder_svg("No lessons yet", "Start a lesson to build the lesson flow.");
+    }
+    let ids: std::collections::BTreeMap<&str, usize> = lessons
+        .iter()
+        .enumerate()
+        .map(|(index, lesson)| (lesson.id.as_str(), index))
+        .collect();
+    let mut concept_owner: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    for (index, lesson) in lessons.iter().enumerate() {
+        if let Some(plan) = &lesson.plan {
+            for step in &plan.steps {
+                concept_owner
+                    .entry(step.concept.to_lowercase())
+                    .or_insert(index);
+            }
+        }
+    }
+    let mut edges: Vec<(usize, usize, String)> = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (index, lesson) in lessons.iter().enumerate() {
+        for id in &lesson.followups {
+            if let Some(&child) = ids.get(id.as_str())
+                && seen.insert((index, child, "next topic".to_owned()))
+            {
+                edges.push((index, child, "next topic".to_owned()));
+            }
+        }
+        if let Some(plan) = &lesson.plan {
+            for step in &plan.steps {
+                for dependency in &step.depends_on {
+                    if let Some(&owner) = concept_owner.get(&dependency.to_lowercase())
+                        && owner != index
+                        && seen.insert((owner, index, dependency.clone()))
+                    {
+                        edges.push((owner, index, dependency.clone()));
+                    }
+                }
+            }
+        }
+    }
+    let mut levels = vec![0_usize; lessons.len()];
+    for _ in 0..lessons.len() {
+        let mut changed = false;
+        for (from, to, _) in &edges {
+            if levels[*to] < levels[*from].saturating_add(1) && levels[*from] < lessons.len() - 1 {
+                levels[*to] = levels[*from] + 1;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let columns = levels.iter().max().map_or(1, |level| level + 1);
+    let used_columns = columns.min(BAND_COLUMNS);
+    let mut rows = vec![0_usize; columns];
+    for level in &levels {
+        rows[*level] += 1;
+    }
+    let bands = columns.div_ceil(BAND_COLUMNS);
+    let mut band_rows = vec![0_usize; bands];
+    for (level, row) in rows.iter().enumerate() {
+        band_rows[level / BAND_COLUMNS] = band_rows[level / BAND_COLUMNS].max(*row);
+    }
+    let node_w = 250_i32;
+    let node_h = 96_i32;
+    let column_gap = 76_i32;
+    let row_gap = 34_i32;
+    let band_gap = 90_i32;
+    let margin = 60_i32;
+    let top = 128_i32;
+    let width = u32::try_from(
+        margin * 2
+            + i32::try_from(used_columns).unwrap_or(1) * node_w
+            + i32::try_from(used_columns.saturating_sub(1)).unwrap_or(0) * column_gap,
+    )
+    .unwrap_or(1600)
+    .max(1200);
+    let content_height = band_rows
+        .iter()
+        .filter(|rows| **rows > 0)
+        .map(|rows| {
+            i32::try_from(*rows).unwrap_or(1) * node_h
+                + i32::try_from(rows.saturating_sub(1)).unwrap_or(0) * row_gap
+        })
+        .sum::<i32>()
+        + i32::try_from(bands.saturating_sub(1)).unwrap_or(0) * band_gap;
+    let height = u32::try_from(top + content_height + margin)
+        .unwrap_or(900)
+        .max(520);
+    let mut band_y = vec![top; bands];
+    for band in 1..bands {
+        let previous = band - 1;
+        let previous_height = i32::try_from(band_rows[previous]).unwrap_or(1) * node_h
+            + i32::try_from(band_rows[previous].saturating_sub(1)).unwrap_or(0) * row_gap;
+        band_y[band] = band_y[previous] + previous_height + band_gap;
+    }
+    let mut next_row = vec![0_usize; columns];
+    let mut positions = vec![(0_i32, 0_i32); lessons.len()];
+    for (index, level) in levels.iter().enumerate() {
+        let row = next_row[*level];
+        next_row[*level] += 1;
+        let band = *level / BAND_COLUMNS;
+        let column = *level % BAND_COLUMNS;
+        let x = margin + i32::try_from(column).unwrap_or(0) * (node_w + column_gap);
+        let y = band_y[band] + i32::try_from(row).unwrap_or(0) * (node_h + row_gap);
+        positions[index] = (x, y);
+    }
+    let view_width = width as f32 / zoom.max(0.35);
+    let view_height = height as f32 / zoom.max(0.35);
+    let center_x = width as f32 / 2.0 + pan_x;
+    let center_y = height as f32 / 2.0 + pan_y;
+    let view_x = center_x - view_width / 2.0;
+    let view_y = center_y - view_height / 2.0;
+    let mut out = svg_header_viewbox(
+        1400,
+        900,
+        &format!("{view_x:.1} {view_y:.1} {view_width:.1} {view_height:.1}"),
+    );
+    out.push_format(format_args!(
+        "<text x=\"{margin}\" y=\"48\" class=\"title\">Lesson flow</text>"
+    ));
+    out.push_format(format_args!(
+        "<text x=\"{margin}\" y=\"76\" class=\"muted\">{} lessons · drag to pan · scroll to zoom</text>",
+        lessons.len()
+    ));
+    for (from, to, label) in &edges {
+        let (x1, y1) = positions[*from];
+        let (x2, y2) = positions[*to];
+        if levels[*from] / BAND_COLUMNS == levels[*to] / BAND_COLUMNS {
+            let start_x = x1 + node_w;
+            let start_y = y1 + node_h / 2;
+            let end_x = x2;
+            let end_y = y2 + node_h / 2;
+            if start_x <= end_x {
+                out.push_format(format_args!(
+                    "<path d=\"M {start_x} {start_y} C {} {start_y}, {} {end_y}, {end_x} {end_y}\" fill=\"none\" stroke=\"{FAINT}\" stroke-width=\"2\" marker-end=\"url(#arrow)\"/>",
+                    start_x + (end_x - start_x) / 2,
+                    end_x - (end_x - start_x) / 2
+                ));
+            } else {
+                let side = if start_y < end_y { 1 } else { -1 };
+                out.push_format(format_args!(
+                    "<path d=\"M {start_x} {start_y} C {} {}, {} {}, {end_x} {end_y}\" fill=\"none\" stroke=\"{FAINT}\" stroke-width=\"2\" marker-end=\"url(#arrow)\"/>",
+                    start_x + 46,
+                    start_y + side * 46,
+                    end_x - 46,
+                    end_y - side * 46
+                ));
+            }
+            if !label.is_empty() {
+                let mx = (x1 + node_w + x2) / 2;
+                let my = i32::midpoint(y1, y2) + node_h / 2;
+                out.push_format(format_args!(
+                    "<text x=\"{mx}\" y=\"{my}\" text-anchor=\"middle\" class=\"edge\">{}</text>",
+                    escape(&truncate(label, 26))
+                ));
+            }
+        } else {
+            let start_x = x1 + node_w / 2;
+            let start_y = y1 + node_h;
+            let end_x = x2 + node_w / 2;
+            let end_y = y2;
+            out.push_format(format_args!(
+                "<path d=\"M {start_x} {start_y} C {start_x} {}, {end_x} {}, {end_x} {end_y}\" fill=\"none\" stroke=\"{FAINT}\" stroke-width=\"2\" marker-end=\"url(#arrow)\"/>",
+                start_y + band_gap / 2,
+                end_y - band_gap / 2
+            ));
+            if !label.is_empty() {
+                out.push_format(format_args!(
+                    "<text x=\"{}\" y=\"{}\" text-anchor=\"middle\" class=\"edge\">{}</text>",
+                    i32::midpoint(start_x, end_x),
+                    i32::midpoint(start_y, end_y),
+                    escape(&truncate(label, 26))
+                ));
+            }
+        }
+    }
+    for (index, lesson) in lessons.iter().enumerate() {
+        let (x, y) = positions[index];
+        let focused = focus_id.is_some_and(|id| id == lesson.id);
+        let (status, color) = match lesson.phase {
+            crate::model::Phase::Done => ("finished", SUCCESS),
+            crate::model::Phase::Practice => ("practice", WARNING),
+            crate::model::Phase::Teach => ("teaching", TEAL),
+            crate::model::Phase::Plan => ("planning", ACCENT),
+            crate::model::Phase::Measure => ("pretest", MUTED),
+        };
+        out.push_format(format_args!(
+            "<rect x=\"{x}\" y=\"{y}\" width=\"{node_w}\" height=\"{node_h}\" rx=\"12\" fill=\"{PANEL}\" stroke=\"{}\" stroke-width=\"{}\"/>",
+            if focused { ACCENT } else { BORDER },
+            if focused { 2.6 } else { 1.2 }
+        ));
+        out.push_format(format_args!(
+            "<rect x=\"{x}\" y=\"{y}\" width=\"7\" height=\"{node_h}\" rx=\"3\" fill=\"{color}\"/>"
+        ));
+        for (line, text) in wrap(&lesson.title, 27).into_iter().take(2).enumerate() {
+            out.push_format(format_args!(
+                "<text x=\"{}\" y=\"{}\" class=\"node-title\">{}</text>",
+                x + 16,
+                y + 29 + i32::try_from(line).unwrap_or(0) * 20,
+                escape(&text)
+            ));
+        }
+        let answers = lesson.answers.len();
+        let steps = lesson.plan.as_ref().map_or(0, |plan| plan.steps.len());
+        out.push_format(format_args!(
+            "<text x=\"{}\" y=\"{}\" class=\"muted\">{status} · {answers} questions · {steps} steps</text>",
+            x + 16,
+            y + 80
+        ));
+    }
+    out.push_str("</svg>");
+    out
+}
+
+pub fn lesson_network_ascii(lessons: &[LessonState]) -> String {
+    if lessons.is_empty() {
+        return "No lessons yet. Finish a pretest to build the lesson flow.".to_owned();
+    }
+    let mut out = String::new();
+    for (index, lesson) in lessons.iter().enumerate() {
+        out.push_format(format_args!(
+            "{}. {} [{}]\n",
+            index + 1,
+            lesson.title,
+            lesson.student_state()
+        ));
+    }
+    for lesson in lessons {
+        for id in &lesson.followups {
+            if let Some(next) = lessons.iter().find(|candidate| candidate.id == *id) {
+                out.push_format(format_args!("  {} -> {}\n", lesson.title, next.title));
+            }
+        }
+    }
+    out
+}
+
 /// Render subjects and their links as a circular graph.
 pub fn subject_graph_svg(graph: &SubjectGraph, focus_slug: Option<&str>) -> String {
     let width = 1100_u32;
@@ -736,6 +1119,10 @@ pub fn whiteboard_svg(svg: &str) -> String {
 }
 
 pub fn rasterize(svg: &str) -> Result<DynamicImage> {
+    rasterize_zoomed(svg, 1.0)
+}
+
+pub fn rasterize_zoomed(svg: &str, zoom: f32) -> Result<DynamicImage> {
     let options = usvg::Options {
         font_family: "DejaVu Sans".to_owned(),
         ..usvg::Options::default()
@@ -750,15 +1137,17 @@ pub fn rasterize(svg: &str) -> Result<DynamicImage> {
     if size.width() == 0 || size.height() == 0 {
         anyhow::bail!("the generated SVG has no size");
     }
-    if size.width() > 4096 || size.height() > 4096 {
-        anyhow::bail!("the generated SVG is too large to render");
-    }
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(size.width(), size.height())
+    let mut scale = zoom.clamp(0.5, 4.0);
+    let max_scale = 4096.0 / (size.width() as f32).max(size.height() as f32);
+    scale = scale.min(max_scale);
+    let target_width = (size.width() as f32 * scale).ceil().max(1.0) as u32;
+    let target_height = (size.height() as f32 * scale).ceil().max(1.0) as u32;
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(target_width, target_height)
         .context("allocating the SVG bitmap")?;
     pixmap.fill(resvg::tiny_skia::Color::WHITE);
     resvg::render(
         &tree,
-        resvg::tiny_skia::Transform::default(),
+        resvg::tiny_skia::Transform::from_scale(scale, scale),
         &mut pixmap.as_mut(),
     );
     let png = pixmap.encode_png().context("encoding the SVG bitmap")?;
@@ -766,8 +1155,12 @@ pub fn rasterize(svg: &str) -> Result<DynamicImage> {
 }
 
 fn svg_header(width: u32, height: u32) -> String {
+    svg_header_viewbox(width, height, &format!("0 0 {width} {height}"))
+}
+
+fn svg_header_viewbox(width: u32, height: u32, view_box: &str) -> String {
     format!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}">
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="{view_box}">
 <defs>
   <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
     <path d="M 0 0 L 10 5 L 0 10 z" fill="{FAINT}"/>
@@ -870,6 +1263,7 @@ mod tests {
             explanation: "one".to_owned(),
             concept: concept.to_owned(),
             hints: Vec::new(),
+            formulas: Vec::new(),
             difficulty: 1,
             visual: None,
             visual_svg: String::new(),
@@ -974,6 +1368,51 @@ mod tests {
         let svg = structured_visual_svg(&bars).unwrap();
         assert!(svg.contains("<rect"));
         assert!(rasterize(&svg).is_ok());
+
+        let flow = QuestionVisual {
+            kind: VisualKind::Flowchart,
+            title: "Process".to_owned(),
+            nodes: vec![
+                crate::model::FlowchartNode {
+                    id: "start".to_owned(),
+                    label: "Start".to_owned(),
+                    detail: "Input".to_owned(),
+                },
+                crate::model::FlowchartNode {
+                    id: "end".to_owned(),
+                    label: "End".to_owned(),
+                    detail: "Output".to_owned(),
+                },
+            ],
+            edges: vec![crate::model::FlowchartEdge {
+                from: "start".to_owned(),
+                to: "end".to_owned(),
+                label: "then".to_owned(),
+            }],
+            ..QuestionVisual::default()
+        };
+        let svg = structured_visual_svg(&flow).unwrap();
+        assert!(svg.contains("Process"));
+        assert!(svg.contains("then"));
+        assert!(rasterize(&svg).is_ok());
+    }
+
+    #[test]
+    fn lesson_network_renders_lessons_and_followups() {
+        let mut first = lesson();
+        first.id = "first".to_owned();
+        first.followups = vec!["second".to_owned()];
+        let mut second = lesson();
+        second.id = "second".to_owned();
+        second.title = "Matrices".to_owned();
+        second.phase = crate::model::Phase::Done;
+        let svg = lesson_network_svg(&[first, second], Some("second"), 1.0, 0.0, 0.0);
+        assert!(svg.contains("Lesson flow"));
+        assert!(svg.contains("Matrices"));
+        assert!(svg.contains("next topic"));
+        assert!(rasterize(&svg).is_ok());
+        let ascii = lesson_network_ascii(&[lesson(), lesson()]);
+        assert!(ascii.contains("Vectors"));
     }
 
     #[test]

@@ -32,7 +32,9 @@ Another heavily AI assisted project, I needed this for my mid terms and thought 
 - **It repairs confusion.** A failed check triggers a smaller explanation before the lesson moves on.
 - **It saves everything.** Lessons are plain Markdown, JSON, SVG, and transcripts in a workspace you can inspect.
 - **It adapts.** Confidence, thinking, hints, and practice results feed the next lesson.
-- **It works visually.** Standard graph questions are rendered locally; free-form diagrams such as flowcharts use model-generated SVGs.
+- **It teaches the tools.** Formulas come with each question, their symbols, why they apply, and how to use them.
+- **It splits dense material.** A semester review becomes a focused series of lessons, not one crowded session.
+- **It works visually.** Standard graphs and flowcharts are rendered locally; the lesson map expands as topics are added.
 
 ## Install
 
@@ -139,6 +141,13 @@ Slash commands work in the goal box:
 | `/help` | List commands |
 
 The command name is highlighted, matching commands appear in the footer, and Tab completes the command.
+
+### Editing and navigation
+
+- `Ctrl+Left` and `Ctrl+Right` move by word; `Ctrl+Backspace` and `Ctrl+Delete` delete by word.
+- `Shift` plus an arrow selects text; `Ctrl+A` selects everything.
+- Click or drag in a text field to place the caret or select text.
+- In the Map tab, scroll over a diagram to zoom and drag to pan.
 
 ### Dictation
 

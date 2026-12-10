@@ -96,6 +96,7 @@ pub enum VisualKind {
     NumberLine,
     Vectors,
     Bars,
+    Flowchart,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -130,6 +131,23 @@ pub struct VisualBar {
     pub value: f64,
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FlowchartNode {
+    pub id: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub detail: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct FlowchartEdge {
+    pub from: String,
+    pub to: String,
+    #[serde(default)]
+    pub label: String,
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct QuestionVisual {
     pub kind: VisualKind,
@@ -153,6 +171,19 @@ pub struct QuestionVisual {
     pub vectors: Vec<VisualVector>,
     #[serde(default)]
     pub bars: Vec<VisualBar>,
+    #[serde(default)]
+    pub nodes: Vec<FlowchartNode>,
+    #[serde(default)]
+    pub edges: Vec<FlowchartEdge>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct QuestionFormula {
+    #[serde(default)]
+    pub name: String,
+    pub expression: String,
+    #[serde(default)]
+    pub why: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -166,6 +197,8 @@ pub struct QuestionSpec {
     pub concept: String,
     #[serde(default)]
     pub hints: Vec<String>,
+    #[serde(default)]
+    pub formulas: Vec<QuestionFormula>,
     #[serde(default = "default_difficulty")]
     pub difficulty: u8,
     #[serde(default)]
@@ -196,6 +229,16 @@ impl QuestionVisual {
         }
         for bar in &mut self.bars {
             bar.label = bar.label.trim().to_owned();
+        }
+        for node in &mut self.nodes {
+            node.id = node.id.trim().to_owned();
+            node.label = node.label.trim().to_owned();
+            node.detail = node.detail.trim().to_owned();
+        }
+        for edge in &mut self.edges {
+            edge.from = edge.from.trim().to_owned();
+            edge.to = edge.to.trim().to_owned();
+            edge.label = edge.label.trim().to_owned();
         }
     }
 
@@ -270,6 +313,31 @@ impl QuestionVisual {
             }
             VisualKind::Bars => {
                 ensure(!self.bars.is_empty(), "bar charts need bars")?;
+            }
+            VisualKind::Flowchart => {
+                ensure(
+                    (2..=12).contains(&self.nodes.len()),
+                    "flowcharts need between two and twelve nodes",
+                )?;
+                ensure(
+                    self.edges.len() <= 40,
+                    "a flowchart can have at most forty edges",
+                )?;
+                let mut ids = std::collections::BTreeSet::new();
+                for node in &self.nodes {
+                    ensure(!node.id.trim().is_empty(), "flowchart nodes need ids")?;
+                    ensure(
+                        ids.insert(node.id.clone()),
+                        "flowchart node ids must be unique",
+                    )?;
+                    ensure(!node.label.trim().is_empty(), "flowchart nodes need labels")?;
+                }
+                for edge in &self.edges {
+                    ensure(
+                        ids.contains(&edge.from) && ids.contains(&edge.to),
+                        "flowchart edges must point at listed nodes",
+                    )?;
+                }
             }
         }
         Ok(())
@@ -382,6 +450,11 @@ impl QuestionSpec {
         if let Some(visual) = &mut self.visual {
             visual.normalize();
         }
+        for formula in &mut self.formulas {
+            formula.name = formula.name.trim().to_owned();
+            formula.expression = formula.expression.trim().to_owned();
+            formula.why = formula.why.trim().to_owned();
+        }
         self.visual_svg = self.visual_svg.trim().to_owned();
         self.visual_alt = self.visual_alt.trim().to_owned();
         self.difficulty = self.difficulty.clamp(1, 3);
@@ -413,6 +486,24 @@ impl QuestionSpec {
             self.hints.len() <= 3,
             "a question can have at most three graduated hints",
         )?;
+        ensure(
+            self.formulas.len() <= 4,
+            "a question can have at most four formulas",
+        )?;
+        for formula in &self.formulas {
+            ensure(
+                !formula.expression.trim().is_empty(),
+                "a formula needs an expression",
+            )?;
+            ensure(
+                formula.expression.chars().count() <= 240,
+                "a formula expression is too long",
+            )?;
+            ensure(
+                formula.why.chars().count() <= 600,
+                "a formula explanation is too long",
+            )?;
+        }
         validate_visual(&self.visual_svg, &self.visual_alt)?;
         if let Some(visual) = &self.visual {
             visual.validate()?;
@@ -567,6 +658,16 @@ pub struct PlanStep {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+pub struct LessonOutline {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub goal: String,
+    #[serde(default)]
+    pub scope: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct LessonPlan {
     #[serde(default)]
     pub title: String,
@@ -580,6 +681,8 @@ pub struct LessonPlan {
     pub practice_focus: Vec<String>,
     #[serde(default)]
     pub next_goals: Vec<String>,
+    #[serde(default)]
+    pub followups: Vec<LessonOutline>,
 }
 
 impl LessonPlan {
@@ -590,10 +693,34 @@ impl LessonPlan {
             step.prediction.normalize(&step.concept);
             step.check.normalize(&step.concept);
         }
+        for followup in &mut self.followups {
+            followup.title = followup.title.trim().to_owned();
+            followup.goal = followup.goal.trim().to_owned();
+            followup.scope = followup.scope.trim().to_owned();
+        }
     }
 
     pub fn validate(&self) -> Result<()> {
         ensure(!self.title.trim().is_empty(), "lesson title is empty")?;
+        ensure(
+            self.followups.len() <= 8,
+            "a lesson can lead to at most eight follow-up lessons",
+        )?;
+        let mut titles = std::collections::BTreeSet::new();
+        for followup in &self.followups {
+            ensure(
+                !followup.title.trim().is_empty(),
+                "a follow-up lesson needs a title",
+            )?;
+            ensure(
+                !followup.goal.trim().is_empty(),
+                "a follow-up lesson needs a goal",
+            )?;
+            ensure(
+                titles.insert(followup.title.to_lowercase()),
+                "follow-up lesson titles must be unique",
+            )?;
+        }
         ensure(
             !self.steps.is_empty() && self.steps.len() <= 10,
             "a lesson needs between one and ten teaching steps",
@@ -705,6 +832,8 @@ pub struct QuestionRecord {
     pub confidence: u8,
     #[serde(default)]
     pub thinking: String,
+    #[serde(default)]
+    pub formulas: Vec<QuestionFormula>,
     #[serde(default)]
     pub explanation: String,
     #[serde(default)]
@@ -832,6 +961,14 @@ pub struct LessonState {
     pub imported_files: Vec<String>,
     pub notes: Vec<String>,
     pub next_goals: Vec<String>,
+    #[serde(default)]
+    pub followups: Vec<String>,
+    #[serde(default = "default_true")]
+    pub split_allowed: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl LessonState {
@@ -1000,11 +1137,81 @@ mod tests {
             explanation: String::new(),
             concept: "vectors".to_owned(),
             hints: vec![],
+            formulas: vec![],
             difficulty: 1,
             visual: None,
             visual_svg: String::new(),
             visual_alt: String::new(),
         }
+    }
+
+    #[test]
+    fn formulas_are_validated() {
+        let mut spec = question();
+        spec.formulas = vec![QuestionFormula {
+            name: "Newton".to_owned(),
+            expression: "F = m a".to_owned(),
+            why: "Force is mass times acceleration.".to_owned(),
+        }];
+        assert!(spec.validate().is_ok());
+        spec.formulas[0].expression.clear();
+        assert!(spec.validate().is_err());
+    }
+
+    #[test]
+    fn flowchart_visuals_validate_edges() {
+        let visual = QuestionVisual {
+            kind: VisualKind::Flowchart,
+            nodes: vec![
+                FlowchartNode {
+                    id: "start".to_owned(),
+                    label: "Start".to_owned(),
+                    detail: String::new(),
+                },
+                FlowchartNode {
+                    id: "end".to_owned(),
+                    label: "End".to_owned(),
+                    detail: String::new(),
+                },
+            ],
+            edges: vec![FlowchartEdge {
+                from: "start".to_owned(),
+                to: "end".to_owned(),
+                label: "then".to_owned(),
+            }],
+            ..QuestionVisual::default()
+        };
+        assert!(visual.validate().is_ok());
+        let mut broken = visual.clone();
+        broken.edges[0].to = "missing".to_owned();
+        assert!(broken.validate().is_err());
+    }
+
+    #[test]
+    fn followup_lessons_need_goals() {
+        let mut plan = LessonPlan {
+            title: "Physics".to_owned(),
+            steps: vec![PlanStep {
+                concept: "vectors".to_owned(),
+                depends_on: Vec::new(),
+                objective: "Use vectors.".to_owned(),
+                prediction: question(),
+                explanation: "A sufficiently detailed explanation of the idea.".to_owned(),
+                check: question(),
+                misconceptions: Vec::new(),
+                status: StepStatus::Pending,
+                repairs: 0,
+            }],
+            ..LessonPlan::default()
+        };
+        plan.followups = vec![LessonOutline {
+            title: "Kinematics".to_owned(),
+            goal: String::new(),
+            scope: String::new(),
+        }];
+        assert!(plan.validate().is_err());
+        plan.followups[0].goal = "Solve motion problems.".to_owned();
+        assert!(plan.validate().is_ok());
     }
 
     #[test]
@@ -1106,6 +1313,7 @@ mod tests {
                 correct: true,
                 confidence: 80,
                 thinking: String::new(),
+                formulas: Vec::new(),
                 explanation: String::new(),
                 feedback: String::new(),
                 hints_used: 0,
@@ -1122,6 +1330,7 @@ mod tests {
                 correct: false,
                 confidence: 60,
                 thinking: String::new(),
+                formulas: Vec::new(),
                 explanation: String::new(),
                 feedback: String::new(),
                 hints_used: 0,

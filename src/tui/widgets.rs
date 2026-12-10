@@ -13,11 +13,29 @@ pub struct TextInput {
     lines: Vec<String>,
     row: usize,
     col: usize,
+    anchor: Option<(usize, usize)>,
+    geometry: Option<InputGeometry>,
     pub multiline: bool,
     pub masked: bool,
     pub placeholder: String,
     pub slash_highlight: bool,
     scroll: usize,
+}
+
+#[derive(Clone, Debug)]
+struct InputGeometry {
+    area: Rect,
+    scroll: usize,
+    single_offset: usize,
+    visual: Vec<VisualLine>,
+}
+
+#[derive(Clone, Debug)]
+struct VisualLine {
+    row: usize,
+    start: usize,
+    end: usize,
+    text: String,
 }
 
 impl TextInput {
@@ -26,6 +44,8 @@ impl TextInput {
             lines: vec![String::new()],
             row: 0,
             col: 0,
+            anchor: None,
+            geometry: None,
             multiline: false,
             masked: false,
             placeholder: placeholder.into(),
@@ -63,6 +83,8 @@ impl TextInput {
         }
         self.row = self.lines.len() - 1;
         self.col = self.lines[self.row].chars().count();
+        self.anchor = None;
+        self.geometry = None;
         self.scroll = 0;
     }
 
@@ -70,10 +92,14 @@ impl TextInput {
         self.lines = vec![String::new()];
         self.row = 0;
         self.col = 0;
+        self.anchor = None;
+        self.geometry = None;
         self.scroll = 0;
     }
 
     pub fn insert_str(&mut self, value: &str) {
+        self.delete_selection();
+        self.anchor = None;
         for character in value.chars() {
             if character == '\r' {
                 continue;
@@ -87,55 +113,270 @@ impl TextInput {
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> bool {
+        let control = key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
-            KeyCode::Char(character)
-                if !key
-                    .modifiers
-                    .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
-            {
+            KeyCode::Char(character) if control && character.eq_ignore_ascii_case(&'a') => {
+                self.select_all();
+                true
+            }
+            KeyCode::Char(character) if !control => {
                 if character.is_control() {
                     return false;
                 }
+                self.delete_selection();
                 self.insert(character);
+                self.anchor = None;
                 true
             }
             KeyCode::Enter if self.multiline => {
+                self.delete_selection();
                 self.insert('\n');
+                self.anchor = None;
                 true
             }
             KeyCode::Backspace => {
-                self.backspace();
+                if !self.delete_selection() {
+                    if control {
+                        self.delete_word_left();
+                    } else {
+                        self.backspace();
+                    }
+                }
+                self.anchor = None;
                 true
             }
             KeyCode::Delete => {
-                self.delete();
+                if !self.delete_selection() {
+                    if control {
+                        self.delete_word_right();
+                    } else {
+                        self.delete();
+                    }
+                }
+                self.anchor = None;
                 true
             }
             KeyCode::Left => {
-                self.move_left();
+                if shift {
+                    self.begin_selection();
+                } else {
+                    self.anchor = None;
+                }
+                if control {
+                    self.move_word_left();
+                } else {
+                    self.move_left();
+                }
+                self.normalize_selection();
                 true
             }
             KeyCode::Right => {
-                self.move_right();
+                if shift {
+                    self.begin_selection();
+                } else {
+                    self.anchor = None;
+                }
+                if control {
+                    self.move_word_right();
+                } else {
+                    self.move_right();
+                }
+                self.normalize_selection();
                 true
             }
             KeyCode::Up if self.multiline => {
+                if shift {
+                    self.begin_selection();
+                } else {
+                    self.anchor = None;
+                }
                 self.move_up();
+                self.normalize_selection();
                 true
             }
             KeyCode::Down if self.multiline => {
+                if shift {
+                    self.begin_selection();
+                } else {
+                    self.anchor = None;
+                }
                 self.move_down();
+                self.normalize_selection();
                 true
             }
             KeyCode::Home => {
-                self.col = 0;
+                if shift {
+                    self.begin_selection();
+                } else {
+                    self.anchor = None;
+                }
+                if control {
+                    self.row = 0;
+                    self.col = 0;
+                } else {
+                    self.col = 0;
+                }
+                self.normalize_selection();
                 true
             }
             KeyCode::End => {
+                if shift {
+                    self.begin_selection();
+                } else {
+                    self.anchor = None;
+                }
+                if control {
+                    self.row = self.lines.len() - 1;
+                }
                 self.col = self.lines[self.row].chars().count();
+                self.normalize_selection();
                 true
             }
             _ => false,
+        }
+    }
+
+    fn begin_selection(&mut self) {
+        if self.anchor.is_none() {
+            self.anchor = Some((self.row, self.col));
+        }
+    }
+
+    fn normalize_selection(&mut self) {
+        if self.anchor == Some((self.row, self.col)) {
+            self.anchor = None;
+        }
+    }
+
+    fn select_all(&mut self) {
+        self.anchor = Some((0, 0));
+        self.row = self.lines.len() - 1;
+        self.col = self.lines[self.row].chars().count();
+        self.normalize_selection();
+    }
+
+    fn selection_range(&self) -> Option<((usize, usize), (usize, usize))> {
+        let anchor = self.anchor?;
+        let cursor = (self.row, self.col);
+        if anchor == cursor {
+            return None;
+        }
+        Some(if anchor < cursor {
+            (anchor, cursor)
+        } else {
+            (cursor, anchor)
+        })
+    }
+
+    fn delete_selection(&mut self) -> bool {
+        let Some(((start_row, start_col), (end_row, end_col))) = self.selection_range() else {
+            return false;
+        };
+        if start_row == end_row {
+            let line = &mut self.lines[start_row];
+            let start = char_index_to_byte(line, start_col);
+            let end = char_index_to_byte(line, end_col);
+            line.replace_range(start..end, "");
+        } else {
+            let tail = {
+                let line = &self.lines[end_row];
+                let index = char_index_to_byte(line, end_col);
+                line[index..].to_owned()
+            };
+            let head_end = char_index_to_byte(&self.lines[start_row], start_col);
+            self.lines[start_row].truncate(head_end);
+            self.lines[start_row].push_str(&tail);
+            self.lines.drain(start_row + 1..=end_row);
+        }
+        self.row = start_row;
+        self.col = start_col;
+        self.anchor = None;
+        true
+    }
+
+    fn delete_word_left(&mut self) {
+        if self.col == 0 {
+            if self.row == 0 {
+                return;
+            }
+            let current = self.lines.remove(self.row);
+            self.row -= 1;
+            self.col = self.lines[self.row].chars().count();
+            self.lines[self.row].push_str(&current);
+        }
+        let characters: Vec<char> = self.lines[self.row].chars().collect();
+        let mut start = self.col.min(characters.len());
+        while start > 0 && characters[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        while start > 0 && !characters[start - 1].is_whitespace() {
+            start -= 1;
+        }
+        let line = &mut self.lines[self.row];
+        let from = char_index_to_byte(line, start);
+        let to = char_index_to_byte(line, self.col.min(characters.len()));
+        line.replace_range(from..to, "");
+        self.col = start;
+    }
+
+    fn delete_word_right(&mut self) {
+        if self.col >= self.lines[self.row].chars().count() {
+            if self.row + 1 >= self.lines.len() {
+                return;
+            }
+            let next = self.lines.remove(self.row + 1);
+            self.lines[self.row].push_str(&next);
+        }
+        let characters: Vec<char> = self.lines[self.row].chars().collect();
+        let mut end = self.col.min(characters.len());
+        while end < characters.len() && characters[end].is_whitespace() {
+            end += 1;
+        }
+        while end < characters.len() && !characters[end].is_whitespace() {
+            end += 1;
+        }
+        let line = &mut self.lines[self.row];
+        let from = char_index_to_byte(line, self.col);
+        let to = char_index_to_byte(line, end);
+        line.replace_range(from..to, "");
+    }
+
+    fn move_word_left(&mut self) {
+        if self.col == 0 {
+            if self.row == 0 {
+                return;
+            }
+            self.row -= 1;
+            self.col = self.lines[self.row].chars().count();
+        }
+        let characters: Vec<char> = self.lines[self.row].chars().collect();
+        let mut position = self.col.min(characters.len());
+        while position > 0 && characters[position - 1].is_whitespace() {
+            position -= 1;
+        }
+        while position > 0 && !characters[position - 1].is_whitespace() {
+            position -= 1;
+        }
+        self.col = position;
+    }
+
+    fn move_word_right(&mut self) {
+        let characters: Vec<char> = self.lines[self.row].chars().collect();
+        let mut position = self.col.min(characters.len());
+        while position < characters.len() && !characters[position].is_whitespace() {
+            position += 1;
+        }
+        while position < characters.len() && characters[position].is_whitespace() {
+            position += 1;
+        }
+        if position == characters.len() && self.row + 1 < self.lines.len() {
+            self.row += 1;
+            self.col = 0;
+        } else {
+            self.col = position;
         }
     }
 
@@ -222,6 +463,66 @@ impl TextInput {
         }
     }
 
+    pub fn clear_selection(&mut self) {
+        self.anchor = None;
+    }
+
+    pub fn contains(&self, point: (u16, u16)) -> bool {
+        self.geometry.as_ref().is_some_and(|geometry| {
+            point.0 >= geometry.area.x
+                && point.0 < geometry.area.right()
+                && point.1 >= geometry.area.y
+                && point.1 < geometry.area.bottom()
+        })
+    }
+
+    /// Move the caret to a rendered cell and optionally extend the selection.
+    pub fn set_cursor_from_point(&mut self, x: u16, y: u16, extend: bool) -> bool {
+        let Some((row, col)) = self.cursor_from_point(x, y) else {
+            return false;
+        };
+        if extend {
+            if self.anchor.is_none() {
+                self.anchor = Some((self.row, self.col));
+            }
+        } else {
+            self.anchor = Some((row, col));
+        }
+        self.row = row;
+        self.col = col;
+        self.normalize_selection();
+        true
+    }
+
+    fn cursor_from_point(&self, x: u16, y: u16) -> Option<(usize, usize)> {
+        let geometry = self.geometry.as_ref()?;
+        if x < geometry.area.x
+            || x >= geometry.area.right()
+            || y < geometry.area.y
+            || y >= geometry.area.bottom()
+        {
+            return None;
+        }
+        let offset_x = usize::from(x - geometry.area.x);
+        if !self.multiline {
+            let line_len = self.lines[0].chars().count();
+            let col = geometry
+                .single_offset
+                .saturating_add(offset_x)
+                .min(line_len);
+            return Some((0, col));
+        }
+        if geometry.visual.is_empty() {
+            return Some((0, 0));
+        }
+        let index = geometry
+            .scroll
+            .saturating_add(usize::from(y - geometry.area.y))
+            .min(geometry.visual.len() - 1);
+        let line = &geometry.visual[index];
+        Some((line.row, line.start.saturating_add(offset_x).min(line.end)))
+    }
+
     pub fn visual_line_count(&self, width: usize) -> usize {
         let width = width.max(1);
         self.text()
@@ -241,6 +542,20 @@ impl TextInput {
 
     fn display_char(&self, character: char) -> char {
         if self.masked { '•' } else { character }
+    }
+
+    fn slash_end(&self, row: usize) -> Option<usize> {
+        if !self.slash_highlight || row != 0 {
+            return None;
+        }
+        let line = &self.lines[0];
+        if !line.starts_with('/') {
+            return None;
+        }
+        Some(
+            line.find(char::is_whitespace)
+                .map_or_else(|| line.chars().count(), |byte| line[..byte].chars().count()),
+        )
     }
 
     pub fn render(&mut self, frame: &mut Frame, area: Rect, focused: bool) -> Option<(u16, u16)> {
@@ -274,17 +589,28 @@ impl TextInput {
                 0
             };
             let visible: String = display.chars().skip(offset).take(width).collect();
-            let (text, style) = if show_placeholder {
-                (
+            self.geometry = Some(InputGeometry {
+                area: inner,
+                scroll: 0,
+                single_offset: offset,
+                visual: Vec::new(),
+            });
+            let line = if show_placeholder {
+                Line::from(Span::styled(
                     self.placeholder.chars().take(width).collect::<String>(),
                     Style::default().fg(theme::FAINT),
-                )
+                ))
             } else {
-                (visible, Style::default().fg(theme::TEXT))
+                let visual = VisualLine {
+                    row: 0,
+                    start: offset,
+                    end: offset.saturating_add(visible.chars().count()),
+                    text: visible,
+                };
+                styled_input_line(&visual, self.selection_range(), self.slash_end(0))
             };
             frame.render_widget(
-                Paragraph::new(Line::from(Span::styled(text, style)))
-                    .style(Style::default().bg(theme::PANEL)),
+                Paragraph::new(line).style(Style::default().bg(theme::PANEL)),
                 inner,
             );
             return Some((
@@ -313,7 +639,14 @@ impl TextInput {
         }
         let max_scroll = total.saturating_sub(usize::from(inner.height));
         self.scroll = self.scroll.min(max_scroll);
+        self.geometry = Some(InputGeometry {
+            area: inner,
+            scroll: self.scroll,
+            single_offset: 0,
+            visual: visual_lines.clone(),
+        });
         let empty = text.trim().is_empty();
+        let selection = self.selection_range();
         let lines: Vec<Line<'static>> = if empty && !self.placeholder.is_empty() {
             wrap_plain(&self.placeholder, width)
                 .into_iter()
@@ -325,7 +658,7 @@ impl TextInput {
                 .iter()
                 .skip(self.scroll)
                 .take(usize::from(inner.height))
-                .map(|line| styled_input_line(line, self.slash_highlight))
+                .map(|line| styled_input_line(line, selection, self.slash_end(line.row)))
                 .collect()
         };
         frame.render_widget(
@@ -342,33 +675,54 @@ impl TextInput {
     }
 }
 
-fn styled_input_line(line: &str, slash_highlight: bool) -> Line<'static> {
-    if slash_highlight
-        && line.starts_with('/')
-        && let Some(split) = line.find(char::is_whitespace)
-    {
-        return Line::from(vec![
-            Span::styled(
-                line[..split].to_owned(),
-                Style::default()
-                    .fg(theme::ACCENT)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(line[split..].to_owned(), Style::default().fg(theme::TEXT)),
-        ]);
+fn styled_input_line(
+    line: &VisualLine,
+    selection: Option<((usize, usize), (usize, usize))>,
+    slash_end: Option<usize>,
+) -> Line<'static> {
+    if line.text.is_empty() {
+        return Line::default();
     }
-    if slash_highlight && line.starts_with('/') {
-        return Line::from(Span::styled(
-            line.to_owned(),
+    let mut spans = Vec::new();
+    let mut current = String::new();
+    let mut current_style = None;
+    for (offset, character) in line.text.chars().enumerate() {
+        let index = line.start.saturating_add(offset);
+        let selected = selection.is_some_and(|((start_row, start_col), (end_row, end_col))| {
+            if line.row < start_row || line.row > end_row {
+                false
+            } else if start_row == end_row {
+                index >= start_col && index < end_col
+            } else if line.row == start_row {
+                index >= start_col
+            } else if line.row == end_row {
+                index < end_col
+            } else {
+                true
+            }
+        });
+        let style = if selected {
+            Style::default().fg(theme::TEXT).bg(theme::SELECTED)
+        } else if slash_end.is_some_and(|end| index < end) {
             Style::default()
                 .fg(theme::ACCENT)
-                .add_modifier(Modifier::BOLD),
-        ));
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(theme::TEXT)
+        };
+        if current_style.is_some_and(|existing| existing != style) {
+            spans.push(Span::styled(
+                std::mem::take(&mut current),
+                current_style.unwrap_or_default(),
+            ));
+        }
+        current_style = Some(style);
+        current.push(character);
     }
-    Line::from(Span::styled(
-        line.to_owned(),
-        Style::default().fg(theme::TEXT),
-    ))
+    if !current.is_empty() {
+        spans.push(Span::styled(current, current_style.unwrap_or_default()));
+    }
+    Line::from(spans)
 }
 
 pub fn char_index_to_byte(value: &str, char_index: usize) -> usize {
@@ -378,13 +732,27 @@ pub fn char_index_to_byte(value: &str, char_index: usize) -> usize {
         .map_or(value.len(), |(index, _)| index)
 }
 
-fn visual_cursor(text: &str, row: usize, col: usize, width: usize) -> (Vec<String>, usize, usize) {
+fn visual_cursor(
+    text: &str,
+    row: usize,
+    col: usize,
+    width: usize,
+) -> (Vec<VisualLine>, usize, usize) {
     let width = width.max(1);
     let mut lines = Vec::new();
     let mut cursor_line = 0;
     let mut cursor_col = 0;
     for (index, logical) in text.split('\n').enumerate() {
         let (wrapped, ranges) = wrap_line(logical, width);
+        let base = lines.len();
+        for ((start, end), text) in ranges.iter().zip(wrapped) {
+            lines.push(VisualLine {
+                row: index,
+                start: *start,
+                end: *end,
+                text,
+            });
+        }
         if index == row {
             let (line, column) = ranges
                 .iter()
@@ -402,17 +770,21 @@ fn visual_cursor(text: &str, row: usize, col: usize, width: usize) -> (Vec<Strin
                         .map(|(line, _)| (line, 0))
                 })
                 .unwrap_or_else(|| {
-                    let line = wrapped.len().saturating_sub(1);
+                    let line = ranges.len().saturating_sub(1);
                     let end = ranges.get(line).map_or(0, |(_, end)| *end);
                     (line, end)
                 });
-            cursor_line = lines.len() + line;
+            cursor_line = base + line;
             cursor_col = column;
         }
-        lines.extend(wrapped);
     }
     if lines.is_empty() {
-        lines.push(String::new());
+        lines.push(VisualLine {
+            row: 0,
+            start: 0,
+            end: 0,
+            text: String::new(),
+        });
     }
     (lines, cursor_line, cursor_col)
 }
@@ -743,10 +1115,25 @@ mod tests {
 
     #[test]
     fn slash_command_lines_are_styled() {
-        let line = styled_input_line("/model deepseek-v4.1-flash", true);
-        assert_eq!(line.spans[0].content.as_ref(), "/model");
-        assert_eq!(line.spans[1].content.as_ref(), " deepseek-v4.1-flash");
-        let plain = styled_input_line("ordinary goal", true);
+        let line = VisualLine {
+            row: 0,
+            start: 0,
+            end: 27,
+            text: "/model deepseek-v4.1-flash".to_owned(),
+        };
+        let styled = styled_input_line(&line, None, Some(6));
+        assert_eq!(styled.spans[0].content.as_ref(), "/model");
+        assert_eq!(styled.spans[1].content.as_ref(), " deepseek-v4.1-flash");
+        let plain = styled_input_line(
+            &VisualLine {
+                row: 1,
+                start: 0,
+                end: 13,
+                text: "ordinary goal".to_owned(),
+            },
+            None,
+            None,
+        );
         assert_eq!(plain.spans.len(), 1);
     }
 
@@ -781,8 +1168,64 @@ mod tests {
     #[test]
     fn word_wrap_keeps_cursor_on_the_word() {
         let (lines, line, column) = visual_cursor("hello world", 0, 8, 7);
-        assert_eq!(lines, vec!["hello", "world"]);
+        let text: Vec<&str> = lines.iter().map(|line| line.text.as_str()).collect();
+        assert_eq!(text, vec!["hello", "world"]);
         assert_eq!((line, column), (1, 2));
+    }
+
+    #[test]
+    fn control_keys_move_and_delete_words() {
+        let mut input = TextInput::single("");
+        input.set_text("hello world");
+        input.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL));
+        assert_eq!((input.row, input.col), (0, 6));
+        input.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::CONTROL));
+        assert_eq!(input.text(), "world");
+        input.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
+        input.handle_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::CONTROL));
+        assert_eq!(input.text(), "");
+    }
+
+    #[test]
+    fn shift_selection_deletes_as_one_range() {
+        let mut input = TextInput::single("");
+        input.set_text("hello world");
+        for _ in 0..5 {
+            input.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::SHIFT));
+        }
+        assert_eq!(input.selection_range(), Some(((0, 6), (0, 11))));
+        input.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
+        assert_eq!(input.text(), "hello ");
+        assert_eq!(input.selection_range(), None);
+    }
+
+    #[test]
+    fn mouse_points_map_to_text_positions() {
+        let mut input = TextInput::multiline("");
+        input.set_text("hello world");
+        input.geometry = Some(InputGeometry {
+            area: Rect::new(4, 2, 4, 2),
+            scroll: 0,
+            single_offset: 0,
+            visual: vec![
+                VisualLine {
+                    row: 0,
+                    start: 0,
+                    end: 5,
+                    text: "hello".to_owned(),
+                },
+                VisualLine {
+                    row: 0,
+                    start: 6,
+                    end: 11,
+                    text: "world".to_owned(),
+                },
+            ],
+        });
+        assert!(input.set_cursor_from_point(6, 2, false));
+        assert_eq!((input.row, input.col), (0, 2));
+        assert!(input.set_cursor_from_point(4, 3, true));
+        assert_eq!(input.selection_range(), Some(((0, 2), (0, 6))));
     }
 
     #[test]

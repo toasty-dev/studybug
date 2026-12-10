@@ -147,8 +147,9 @@ mod tests {
     use crate::config::{Config, Paths, ProviderConfig, Secrets};
     use crate::graph::{SubjectGraph, SubjectNode};
     use crate::model::{
-        Concept, Importance, LessonPlan, LessonSummary, MeasurePlan, Phase, QuestionSpec,
-        QuestionVisual, ResearchBrief, SubjectProgress, VisualKind, VisualSeries,
+        Concept, Importance, LessonPlan, LessonSummary, MeasurePlan, Phase, QuestionRecord,
+        QuestionSpec, QuestionVisual, ResearchBrief, Stage, SubjectProgress, VisualKind,
+        VisualSeries,
     };
     use crate::session::SessionView;
     use async_trait::async_trait;
@@ -206,6 +207,7 @@ mod tests {
             explanation: "one is correct".to_owned(),
             concept: "vectors".to_owned(),
             hints: Vec::new(),
+            formulas: Vec::new(),
             difficulty: 1,
             visual: None,
             visual_svg: String::new(),
@@ -397,6 +399,8 @@ mod tests {
             has_plan: true,
             lesson_path: PathBuf::from("/tmp/lesson"),
             history: Vec::new(),
+            next_lesson_title: None,
+            next_lesson_path: None,
         }
     }
 
@@ -573,6 +577,7 @@ mod tests {
                 explanation: "alpha is right".to_owned(),
                 concept: "foundations".to_owned(),
                 hints: vec!["hint one".to_owned()],
+                formulas: Vec::new(),
                 difficulty: 1,
                 visual: None,
                 visual_svg: String::new(),
@@ -585,6 +590,8 @@ mod tests {
             has_plan: true,
             lesson_path: PathBuf::from("/tmp/lesson"),
             history: Vec::new(),
+            next_lesson_title: None,
+            next_lesson_path: None,
         });
         let text = screen(&mut app, 120, 40);
         assert!(text.contains("Which statement is true?"));
@@ -606,6 +613,71 @@ mod tests {
         };
         app.handle_ui_event(UiEvent::Input(Event::Mouse(mouse)));
         assert_eq!(app.selected_option, Some(1));
+    }
+
+    #[tokio::test]
+    async fn question_formulas_are_rendered() {
+        let (mut app, _dir) = fixture();
+        let mut question = sample_question("Which force applies?");
+        question.formulas = vec![crate::model::QuestionFormula {
+            name: "Newton".to_owned(),
+            expression: "F = m a".to_owned(),
+            why: "Force follows mass and acceleration.".to_owned(),
+        }];
+        app.view = Some(question_view(question));
+        app.tab = Tab::Study;
+        let text = screen(&mut app, 140, 50);
+        assert!(text.contains("Formulas"));
+        assert!(text.contains("F = m a"));
+        assert!(text.contains("Force follows mass and acceleration."));
+    }
+
+    #[tokio::test]
+    async fn session_history_opens_a_question_preview() {
+        let (mut app, _dir) = fixture();
+        let mut view = question_view(sample_question("Which statement is true?"));
+        view.history = vec![QuestionRecord {
+            id: "001".to_owned(),
+            stage: Stage::Practice,
+            concept: "foundations".to_owned(),
+            prompt: "Which statement is true?".to_owned(),
+            options: vec![
+                "alpha".to_owned(),
+                "beta".to_owned(),
+                "gamma".to_owned(),
+                "delta".to_owned(),
+            ],
+            correct_index: 0,
+            chosen_index: 1,
+            correct: false,
+            confidence: 40,
+            thinking: "I guessed beta.".to_owned(),
+            formulas: Vec::new(),
+            explanation: "Alpha follows from the invariant.".to_owned(),
+            feedback: String::new(),
+            hints_used: 0,
+            created: "now".to_owned(),
+        }];
+        app.view = Some(view);
+        app.tab = Tab::Study;
+        let _ = screen(&mut app, 140, 50);
+        let hit = app
+            .hitboxes
+            .iter()
+            .find(|hit| matches!(hit.action, Action::HistoryQuestion(0)))
+            .cloned()
+            .expect("history hitbox");
+        let mouse = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: hit.rect.x,
+            row: hit.rect.y,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.handle_ui_event(UiEvent::Input(Event::Mouse(mouse)));
+        assert!(app.history_preview.is_some());
+        let text = screen(&mut app, 140, 50);
+        assert!(text.contains("Past question"));
+        assert!(text.contains("Alpha follows from the invariant."));
     }
 
     #[tokio::test]
@@ -729,7 +801,7 @@ mod tests {
         let text = screen(&mut app, 120, 40);
         assert!(text.contains("Lesson flow"));
         assert!(text.contains("Subject graph"));
-        assert!(text.contains("No lesson plan yet"));
+        assert!(text.contains("No lessons yet"));
 
         let hit = app
             .hitboxes

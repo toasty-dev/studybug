@@ -77,6 +77,7 @@ pub struct PlanRequest {
     pub context: LearnerContext,
     pub measure_summary: String,
     pub research: ResearchBrief,
+    pub allow_split: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -201,6 +202,7 @@ Schema:
       "options": ["option 0", "option 1", "option 2", "option 3"],
       "correct_index": 0,
       "explanation": "why the correct option is right",
+      "formulas": [{"name": "...", "expression": "...", "why": "..."}],
       "visual": null,
       "visual_svg": "",
       "visual_alt": ""
@@ -218,7 +220,7 @@ Rules:
 - If their answer was right and confident, test a nearby transfer case that a memoriser would miss.
 - Exactly four options, one correct, plausible distractors, no "all of the above".
 - Prefer the structured "visual" field for standard graphs: function_plot, number_line, vectors, or bars. Use "visual_svg" only for free-form diagrams, with viewBox "0 0 600 360" and a one-sentence "visual_alt"; otherwise use null/empty strings. Use a white background and black text. Never use scripts, external images, or links.
-- Return only JSON with this shape: {"prompt": "...", "options": ["...","...","...","..."], "correct_index": 0, "explanation": "...", "visual": null, "visual_svg": "", "visual_alt": ""}.
+- Return only JSON with this shape: {"prompt": "...", "options": ["...","...","...","..."], "correct_index": 0, "explanation": "...", "formulas": [{"name": "...", "expression": "...", "why": "..."}], "visual": null, "visual_svg": "", "visual_alt": ""}.
 - Do not repeat the original question."#;
 
 const RESEARCH_SYSTEM: &str = r#"You are the research stage of StudyBug. Collect accurate, compact material for a tutor who will teach this goal.
@@ -257,10 +259,12 @@ Rules:
 - If a critical prerequisite is a gap, repair it before the concept that needs it.
 - Every step has a prediction question first. The learner commits before seeing the explanation.
 - The explanation must derive the idea from something the learner already knows, name the tempting wrong model, and use a concrete contrast or example. Do not merely state the definition.
+- Teach every formula the lesson uses. State it, define each symbol and unit, explain why it applies and how to rearrange or substitute it, and connect it to the step's idea. Never assume the learner already remembers a formula.
 - The check tests transfer to a new case. It must not be answered by repeating a sentence from the explanation.
 - Do not reveal the check answer in the explanation.
 - Questions have exactly four options, one correct, plausible distractors, no "all of the above".
 - The title names the content being taught as a short noun phrase (2 to 5 words, title case), not the learner's situation or goal wording. Use "1-D Kinematics", never "I am behind in AP Physics". Practice focus lists the ideas that most need retrieval practice.
+- If the material covers multiple distinct topics, keep this lesson focused on the first topic and return follow-up lesson outlines for the rest. Each follow-up gets its own title, a concrete goal, and a one-sentence scope. Do not split a single coherent topic, and do not repeat the current lesson in the follow-ups.
 - Prefer the structured "visual" field for standard graphs. Example: {"kind":"function_plot","alt":"one sentence","title":"...","x_range":[-5,5],"y_range":[-5,5],"series":[{"expression":"x^2","label":"y=x^2"}],"markers":[{"x":1,"y":1,"label":"(1,1)"}]}. Number lines use min, max and markers; vector diagrams use vectors; bar charts use bars. Use "visual_svg" only for free-form diagrams that do not fit those kinds.
 - For numeric answers, write every numeric option to three decimal places, rounded to the nearest thousandth, and include units consistently. Do not mix rounded and unrounded choices.
 - If a prediction or check depends on a graph, chart, diagram, geometry, vectors, a circuit, or data, include "visual_svg": a self-contained SVG with viewBox "0 0 600 360" showing the setup, not the answer. Otherwise use "". Include "visual_alt": one plain-language sentence. Use a white background and black text. Never use scripts, external images, or links.
@@ -276,14 +280,15 @@ Schema:
       "concept": "...",
       "depends_on": ["..."],
       "objective": "what the learner should be able to do",
-      "prediction": {"prompt": "...", "options": ["...","...","...","..."], "correct_index": 0, "explanation": "...", "visual": null, "visual_svg": "", "visual_alt": ""},
+      "prediction": {"prompt": "...", "options": ["...","...","...","..."], "correct_index": 0, "explanation": "...", "formulas": [{"name": "...", "expression": "...", "why": "..."}], "visual": null, "visual_svg": "", "visual_alt": ""},
       "explanation": "markdown, 120 to 300 words",
-      "check": {"prompt": "...", "options": ["...","...","...","..."], "correct_index": 0, "explanation": "...", "visual": null, "visual_svg": "", "visual_alt": ""},
+      "check": {"prompt": "...", "options": ["...","...","...","..."], "correct_index": 0, "explanation": "...", "formulas": [{"name": "...", "expression": "...", "why": "..."}], "visual": null, "visual_svg": "", "visual_alt": ""},
       "misconceptions": ["..."]
     }
   ],
   "practice_focus": ["..."],
-  "next_goals": ["..."]
+  "next_goals": ["..."],
+  "followups": [{"title": "...", "goal": "...", "scope": "..."}]
 }"#;
 
 const REPAIR_SYSTEM: &str = r#"You are the repair stage of StudyBug. A learner failed a teaching check. Repair the specific model that caused the error.
@@ -294,10 +299,11 @@ Rules:
 - Diagnose from their chosen option and their thinking text. Name the assumption, not just the topic.
 - Do not repeat the original explanation. Use a smaller concrete case and a sharp contrast: their model predicts X, the correct model predicts Y.
 - Correct the smallest broken piece, then reconnect it to the step's objective.
+- If the repair depends on a formula, restate it, define its symbols, and explain why it applies before using it.
 - Warm and direct. No flattery, no shame, no filler.
 - End with one check that distinguishes their wrong model from the correct one. Exactly four options, one correct.
 - If that check depends on a graph, chart, diagram, geometry, vectors, a circuit, or data, include a self-contained "visual_svg" with viewBox "0 0 600 360" and a one-sentence "visual_alt"; otherwise use empty strings. Use a white background and black text. Never use scripts, external images, or links.
-- Return only JSON with this shape: {"diagnosis": "...", "explanation": "markdown, 80 to 220 words", "check": {"prompt": "...", "options": ["...","...","...","..."], "correct_index": 0, "explanation": "...", "visual": null, "visual_svg": "", "visual_alt": ""}}."#;
+- Return only JSON with this shape: {"diagnosis": "...", "explanation": "markdown, 80 to 220 words", "check": {"prompt": "...", "options": ["...","...","...","..."], "correct_index": 0, "explanation": "...", "formulas": [{"name": "...", "expression": "...", "why": "..."}], "visual": null, "visual_svg": "", "visual_alt": ""}}."#;
 
 const PRACTICE_SYSTEM: &str = r#"You are the practice coach inside StudyBug. Build problems that force retrieval and transfer without naming the knowledge first.
 
@@ -307,6 +313,7 @@ Rules:
 - Each problem must require the learner to notice which idea applies. Do not put the target concept's name in the prompt when that would give the move away.
 - Exactly four options, one correct. Distractors must come from likely reasoning errors, not obvious nonsense.
 - Problems must be solvable by reasoning from what the lesson taught, not by recalling a definition verbatim.
+- When a problem needs a formula, include it in the question's formulas and explain why it applies; never assume the learner remembers it.
 - Give each problem two or three graduated hints: the first points at the relevant cue, the second names the principle, the third starts the first concrete step. Never put the full answer in a hint.
 - Mix difficulties 1 to 3. Prefer 3 to 5 problems.
 - Explanations state the decisive move, briefly.
@@ -323,6 +330,7 @@ Schema:
       "options": ["...","...","...","..."],
       "correct_index": 0,
       "explanation": "...",
+      "formulas": [{"name": "...", "expression": "...", "why": "..."}],
       "hints": ["...", "..."],
       "visual": null,
       "visual_svg": "",
@@ -352,7 +360,7 @@ Rules:
 - Exactly four options, one correct, plausible distractors.
 - Give two graduated hints.
 - If the problem depends on a graph, chart, diagram, geometry, vectors, a circuit, or data, include a self-contained "visual_svg" with viewBox "0 0 600 360" and a one-sentence "visual_alt"; otherwise use empty strings. Use a white background and black text. Never use scripts, external images, or links.
-- Return only JSON: {"concept": "...", "prompt": "...", "options": ["...","...","...","..."], "correct_index": 0, "explanation": "...", "hints": ["...", "..."], "visual": null, "visual_svg": "", "visual_alt": ""}."#;
+- Return only JSON: {"concept": "...", "prompt": "...", "options": ["...","...","...","..."], "correct_index": 0, "explanation": "...", "formulas": [{"name": "...", "expression": "...", "why": "..."}], "hints": ["...", "..."], "visual": null, "visual_svg": "", "visual_alt": ""}."#;
 
 const REASONING_SYSTEM: &str = r#"You maintain the private learner model for StudyBug. Read the learner's answers and update their reasoning profile.
 
@@ -564,7 +572,7 @@ fn mark_verified(brief: &mut ResearchBrief, seen: &BTreeSet<String>) {
 }
 
 fn question_schema_note() -> &'static str {
-    r#"Every question must have exactly four distinct options and correct_index 0 to 3. Prefer the structured "visual" field for standard graphs: function_plot with x_range, y_range, series [{"expression":"x^2","label":"y=x^2"}] and markers [{"x":1,"y":1,"label":"(1,1)"}]; number_line with min, max and markers; vectors with vectors [{"dx":2,"dy":3,"label":"v"}]; or bars with bars [{"label":"A","value":3}]. Include only fields for the chosen kind and a one-sentence alt. Use "visual_svg" only for free-form diagrams that do not fit these kinds, as a self-contained SVG with viewBox 0 0 600 360 and a visual_alt. Otherwise use null/empty strings. Use a white background and black text. Never use scripts, external images, or links. For numeric answers, write every numeric option to three decimal places, rounded to the nearest thousandth, and include units consistently."#
+    r#"Every question must have exactly four distinct options and correct_index 0 to 3. Include "formulas" with the equations the question needs: up to four items shaped {"name":"short name","expression":"F = m a","why":"what each symbol means, why the formula applies here, and how to use it"}. Do not omit a required formula, and do not list unrelated ones. Prefer the structured "visual" field for standard graphs: function_plot with x_range, y_range, series [{"expression":"x^2","label":"y=x^2"}] and markers [{"x":1,"y":1,"label":"(1,1)"}]; number_line with min, max and markers; vectors with vectors [{"dx":2,"dy":3,"label":"v"}]; bars with bars [{"label":"A","value":3}]; or flowchart with nodes [{"id":"a","label":"Start","detail":"..."}] and edges [{"from":"a","to":"b","label":"then"}]. Include only fields for the chosen kind and a one-sentence alt. Use "visual_svg" only for free-form diagrams that do not fit these kinds, as a self-contained SVG with viewBox 0 0 600 360 and a visual_alt. Otherwise use null/empty strings. Use a white background and black text. Never use scripts, external images, or links. For numeric answers, write every numeric option to three decimal places, rounded to the nearest thousandth, and include units consistently."#
 }
 
 #[async_trait]
@@ -687,8 +695,13 @@ impl Tutor for LlmTutor {
             })
             .collect::<Vec<_>>()
             .join("\n");
+        let split = if request.allow_split {
+            "If the goal or attached material covers several distinct topics, make this lesson focus on the first topic and list the remaining ones as follow-up lessons. Split when each topic needs its own explanation and practice; do not split one coherent topic."
+        } else {
+            "This lesson is already one part of a split series. Keep it focused and return an empty followups list."
+        };
         let user = format!(
-            "{}\n## Pretest starting point\n{}\n## Research brief\n{}\nKey ideas: {}\nMisconceptions: {}\nResources:\n{}\n{}\nWrite the lesson plan now.",
+            "{}\n## Pretest starting point\n{}\n## Research brief\n{}\nKey ideas: {}\nMisconceptions: {}\nResources:\n{}\n## Splitting\n{split}\n{}\nWrite the lesson plan now.",
             request.context.block(),
             request.measure_summary,
             research.summary,
@@ -979,6 +992,8 @@ mod tests {
         assert!(SUBJECT_SYSTEM.contains("\"Coding\""));
         assert!(PLAN_SYSTEM.contains("1-D Kinematics"));
         assert!(question_schema_note().contains("function_plot"));
+        assert!(question_schema_note().contains("flowchart"));
+        assert!(question_schema_note().contains("formulas"));
     }
 
     #[test]

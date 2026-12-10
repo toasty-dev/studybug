@@ -3,7 +3,9 @@ use super::app::{
     TreeRow, VisualCache, VisualMode,
 };
 use super::mascot;
-use super::widgets::{ButtonKind, draw_button, draw_field_label, wrap_styled, wrap_words};
+use super::widgets::{
+    ButtonKind, draw_button, draw_field_label, wrap_plain, wrap_styled, wrap_words,
+};
 use crate::graph;
 use crate::markdown;
 use crate::store::short_time;
@@ -92,6 +94,9 @@ impl App {
         }
         if let Some(preview) = self.diagram_preview.clone() {
             self.render_diagram_preview(frame, area, &preview);
+        }
+        if let Some(record) = self.history_preview.clone() {
+            self.render_history_preview(frame, area, &record);
         }
         if let Some(help) = self.command_help.clone() {
             self.render_command_help(frame, area, &help);
@@ -443,6 +448,7 @@ impl App {
         let mut y = history_area.y;
         let mut index = self.study_history_scroll;
         while index < view.history.len() && y < history_area.bottom() {
+            let item_y = y;
             let item = &view.history[index];
             let stage = match item.stage {
                 crate::model::Stage::Measure => "Pretest",
@@ -492,6 +498,15 @@ impl App {
                     height: 1,
                 },
             );
+            self.hitboxes.push(Hitbox {
+                rect: Rect {
+                    x: history_area.x,
+                    y: item_y,
+                    width: history_area.width,
+                    height: y.saturating_sub(item_y).saturating_add(1).min(2),
+                },
+                action: Action::HistoryQuestion(index),
+            });
             y += 1;
             index += 1;
         }
@@ -803,9 +818,17 @@ impl App {
         let visual_height = view.question.as_ref().map_or(0, |question| {
             self.question_visual_height(question, area.width, area.height)
         });
+        let formula_height = view.question.as_ref().map_or(0, |question| {
+            if question.formulas.is_empty() {
+                0
+            } else {
+                1 + question.formulas.iter().take(3).count() * 2
+            }
+        });
         let question_height = if has_question {
             let options_total: usize = option_lines.iter().map(|height| height + 1).sum();
-            let content = u16::try_from(prompt_lines + 2 + options_total).unwrap_or(20);
+            let content =
+                u16::try_from(prompt_lines + 2 + formula_height + options_total).unwrap_or(24);
             content
                 .saturating_add(visual_height)
                 .saturating_add(u16::from(visual_height > 0))
@@ -1087,6 +1110,74 @@ impl App {
             inner,
         );
         let mut y = prompt_rect.bottom().saturating_add(1);
+        if !question.formulas.is_empty() && y < area.bottom() {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    "Formulas",
+                    Style::default()
+                        .fg(theme::ACCENT)
+                        .add_modifier(Modifier::BOLD),
+                )),
+                Rect {
+                    x: area.x,
+                    y,
+                    width: area.width,
+                    height: 1,
+                },
+            );
+            y = y.saturating_add(1);
+            for formula in question.formulas.iter().take(3) {
+                if y + 2 > area.bottom() {
+                    break;
+                }
+                let label = if formula.name.trim().is_empty() {
+                    formula.expression.clone()
+                } else {
+                    format!("{} · {}", formula.name, formula.expression)
+                };
+                let label = limited_wrap(&label, width.saturating_sub(2), 1)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                frame.render_widget(
+                    Paragraph::new(Line::from(vec![
+                        Span::styled("  ", Style::default().fg(theme::FAINT)),
+                        Span::styled(
+                            label,
+                            Style::default()
+                                .fg(theme::TEXT)
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ]))
+                    .style(Style::default().bg(theme::PANEL)),
+                    Rect {
+                        x: area.x,
+                        y,
+                        width: area.width,
+                        height: 1,
+                    },
+                );
+                y = y.saturating_add(1);
+                let why = limited_wrap(&formula.why, width.saturating_sub(4), 1)
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+                frame.render_widget(
+                    Paragraph::new(Span::styled(
+                        format!("    {why}"),
+                        Style::default().fg(theme::MUTED),
+                    ))
+                    .style(Style::default().bg(theme::PANEL)),
+                    Rect {
+                        x: area.x,
+                        y,
+                        width: area.width,
+                        height: 1,
+                    },
+                );
+                y = y.saturating_add(1);
+            }
+        }
         for (index, option) in question.options.iter().enumerate() {
             if y >= area.bottom() {
                 break;
@@ -1224,14 +1315,25 @@ impl App {
             height: 3,
         };
         if view.done {
-            self.button(
-                frame,
-                three(0),
-                "New lesson",
-                ButtonKind::Primary,
-                true,
-                Action::NewLesson,
-            );
+            if view.next_lesson_title.is_some() {
+                self.button(
+                    frame,
+                    three(0),
+                    "Next lesson",
+                    ButtonKind::Primary,
+                    true,
+                    Action::NextLesson,
+                );
+            } else {
+                self.button(
+                    frame,
+                    three(0),
+                    "New lesson",
+                    ButtonKind::Primary,
+                    true,
+                    Action::NewLesson,
+                );
+            }
             self.button(
                 frame,
                 three(1),
@@ -1866,9 +1968,8 @@ impl App {
         if inner.width < 4 || inner.height < 3 {
             return;
         }
-        if let Some(picker) = self.image_picker.clone()
-            && let Some(svg) = self.visual_svg()
-        {
+        if let Some(picker) = self.image_picker.clone() {
+            let svg = self.visual_svg();
             let key = hash_text(&svg);
             if self
                 .visual_cache
@@ -1909,25 +2010,28 @@ impl App {
         );
     }
 
-    pub(super) fn visual_svg(&self) -> Option<String> {
+    pub(super) fn visual_svg(&self) -> String {
         match self.visual_mode {
-            VisualMode::Lesson => self.map_lesson.as_ref().map(visuals::lesson_flow_svg),
-            VisualMode::Subjects => Some(visuals::subject_graph_svg(
+            VisualMode::Lesson => visuals::lesson_network_svg(
+                &self.map_lessons,
+                self.map_lessons.last().map(|lesson| lesson.id.as_str()),
+                self.map_zoom,
+                self.map_pan.0,
+                self.map_pan.1,
+            ),
+            VisualMode::Subjects => visuals::subject_graph_svg(
                 &self.graph,
                 self.graph
                     .nodes
                     .get(self.map_selected)
                     .map(|node| node.slug.as_str()),
-            )),
+            ),
         }
     }
 
     pub(super) fn visual_ascii(&self) -> String {
         match self.visual_mode {
-            VisualMode::Lesson => self.map_lesson.as_ref().map_or_else(
-                || "No lesson plan yet. Finish the pretest to build the lesson flow.".to_owned(),
-                visuals::lesson_flow_ascii,
-            ),
+            VisualMode::Lesson => visuals::lesson_network_ascii(&self.map_lessons),
             VisualMode::Subjects => visuals::subject_graph_ascii(
                 &self.graph,
                 self.graph
@@ -2448,7 +2552,7 @@ impl App {
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(theme::DIAGRAM_TEXT))
             .title(Span::styled(
-                format!(" {} ", preview.title),
+                format!(" {} · {:.0}% ", preview.title, preview.zoom * 100.0),
                 Style::default().fg(theme::DIAGRAM_TEXT),
             ))
             .style(Style::default().bg(theme::DIAGRAM_BG));
@@ -2466,13 +2570,13 @@ impl App {
         let prepared = visuals::whiteboard_svg(&preview.svg);
         let mut rendered = false;
         if let Some(picker) = self.image_picker.clone() {
-            let key = hash_text(&prepared);
+            let key = hash_text(&format!("{prepared}:{:.3}", preview.zoom));
             if self
                 .diagram_preview_cache
                 .as_ref()
                 .is_none_or(|cache| cache.key != key)
             {
-                match visuals::rasterize(&prepared) {
+                match visuals::rasterize_zoomed(&prepared, preview.zoom) {
                     Ok(image) => {
                         let protocol = picker.new_resize_protocol(image);
                         self.diagram_preview_cache = Some(VisualCache { key, protocol });
@@ -2526,6 +2630,180 @@ impl App {
             ButtonKind::Secondary,
             true,
             Action::CloseDiagramPreview,
+        );
+    }
+
+    fn render_history_preview(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        record: &crate::model::QuestionRecord,
+    ) {
+        let rect = centered(
+            area,
+            area.width.saturating_sub(8).min(120),
+            area.height.saturating_sub(6).min(50),
+        );
+        frame.render_widget(Clear, rect);
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(theme::ACCENT_SOFT))
+            .title(Span::styled(
+                " Past question ",
+                Style::default().fg(theme::ACCENT),
+            ))
+            .style(Style::default().bg(theme::PANEL));
+        let inner = block.inner(rect);
+        frame.render_widget(block, rect);
+        if inner.width < 8 || inner.height < 5 {
+            return;
+        }
+        let width = inner.width.saturating_sub(2) as usize;
+        let stage = match record.stage {
+            crate::model::Stage::Measure => "Pretest",
+            crate::model::Stage::Teach => "Teach",
+            crate::model::Stage::Practice => "Practice",
+        };
+        let mut lines = Vec::new();
+        let push = |lines: &mut Vec<Line<'static>>, text: &str, style: Style| {
+            for line in wrap_plain(text, width) {
+                lines.push(Line::from(Span::styled(line, style)));
+            }
+        };
+        lines.push(Line::from(vec![Span::styled(
+            format!(
+                "#{} · {stage} · {}% · {}",
+                record.id,
+                record.confidence,
+                if record.correct { "correct" } else { "missed" }
+            ),
+            Style::default()
+                .fg(if record.correct {
+                    theme::SUCCESS
+                } else {
+                    theme::ERROR
+                })
+                .add_modifier(Modifier::BOLD),
+        )]));
+        if !record.concept.trim().is_empty() {
+            push(
+                &mut lines,
+                &format!("Concept: {}", record.concept),
+                Style::default().fg(theme::MUTED),
+            );
+        }
+        lines.push(Line::default());
+        push(&mut lines, &record.prompt, Style::default().fg(theme::TEXT));
+        lines.push(Line::default());
+        for (index, option) in record.options.iter().enumerate() {
+            let (marker, color) = if index == record.correct_index {
+                ("✓", theme::SUCCESS)
+            } else if index == record.chosen_index {
+                ("✗", theme::ERROR)
+            } else {
+                ("·", theme::MUTED)
+            };
+            push(
+                &mut lines,
+                &format!("{marker} {}. {option}", index + 1),
+                Style::default().fg(color),
+            );
+        }
+        if !record.formulas.is_empty() {
+            lines.push(Line::default());
+            push(
+                &mut lines,
+                "Formulas",
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            );
+            for formula in &record.formulas {
+                push(
+                    &mut lines,
+                    &format!("{} · {}", formula.name, formula.expression),
+                    Style::default().fg(theme::TEXT),
+                );
+                if !formula.why.trim().is_empty() {
+                    push(&mut lines, &formula.why, Style::default().fg(theme::MUTED));
+                }
+            }
+        }
+        if !record.thinking.trim().is_empty() {
+            lines.push(Line::default());
+            push(
+                &mut lines,
+                "Your thinking",
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            );
+            push(
+                &mut lines,
+                &record.thinking,
+                Style::default().fg(theme::MUTED),
+            );
+        }
+        if !record.explanation.trim().is_empty() {
+            lines.push(Line::default());
+            push(
+                &mut lines,
+                "Explanation",
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            );
+            push(
+                &mut lines,
+                &record.explanation,
+                Style::default().fg(theme::TEXT),
+            );
+        }
+        if !record.feedback.trim().is_empty() {
+            lines.push(Line::default());
+            push(
+                &mut lines,
+                "Feedback",
+                Style::default()
+                    .fg(theme::ACCENT)
+                    .add_modifier(Modifier::BOLD),
+            );
+            push(
+                &mut lines,
+                &record.feedback,
+                Style::default().fg(theme::TEXT),
+            );
+        }
+        let view_height = inner.height.saturating_sub(4) as usize;
+        let max_scroll = lines.len().saturating_sub(view_height);
+        self.history_preview_scroll = self.history_preview_scroll.min(max_scroll);
+        frame.render_widget(
+            Paragraph::new(lines)
+                .scroll((
+                    u16::try_from(self.history_preview_scroll).unwrap_or(u16::MAX),
+                    0,
+                ))
+                .style(Style::default().bg(theme::PANEL)),
+            Rect {
+                x: inner.x,
+                y: inner.y,
+                width: inner.width,
+                height: inner.height.saturating_sub(4),
+            },
+        );
+        self.modal_button(
+            frame,
+            Rect {
+                x: inner.x,
+                y: inner.bottom() - 3,
+                width: inner.width.min(18),
+                height: 3,
+            },
+            "Close",
+            ButtonKind::Secondary,
+            true,
+            Action::CloseHistoryPreview,
         );
     }
 
