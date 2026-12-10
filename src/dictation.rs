@@ -2,10 +2,16 @@ use crate::config::DictationConfig;
 use anyhow::{Context, Result, bail};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{FromSample, Sample, SampleFormat, Stream, StreamConfig};
+use futures_util::{SinkExt, StreamExt};
 use std::fs;
+use std::net::TcpStream;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::oneshot;
+use tokio_tungstenite::connect_async;
+use tokio_tungstenite::tungstenite::Message;
 
 const SAMPLE_RATE: u32 = 16_000;
 
@@ -68,6 +74,18 @@ pub fn start() -> Result<Recorder> {
 }
 
 impl Recorder {
+    pub fn source(&self) -> Arc<Mutex<Vec<f32>>> {
+        Arc::clone(&self.samples)
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
     pub fn stop(self) -> Vec<f32> {
         drop(self.stream);
         let samples = self
@@ -116,6 +134,241 @@ fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
         out.push(value);
     }
     out
+}
+
+pub enum StreamEvent {
+    Partial(String),
+    Finished(Result<String, String>),
+}
+
+pub struct StreamHandle {
+    stop: Option<oneshot::Sender<bool>>,
+}
+
+impl StreamHandle {
+    pub fn stop(mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(true);
+        }
+    }
+}
+
+impl Drop for StreamHandle {
+    fn drop(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(false);
+        }
+    }
+}
+
+pub fn ensure_server(config: &DictationConfig) -> Result<Option<Child>> {
+    let Some(port) = stream_port(&config.stream_url) else {
+        return Ok(None);
+    };
+    if TcpStream::connect_timeout(
+        &format!("127.0.0.1:{port}")
+            .parse()
+            .context("invalid stream address")?,
+        Duration::from_millis(200),
+    )
+    .is_ok()
+    {
+        return Ok(None);
+    }
+    if config.serve_command.trim().is_empty() {
+        bail!("dictation stream server is not running and no serve_command is configured");
+    }
+    let command = config
+        .serve_command
+        .replace("{model}", &shell_quote(Path::new(&config.model)));
+    let mut child = Command::new("sh")
+        .args(["-c", &command])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("starting the Phonon server: {command}"))?;
+    for _ in 0..200 {
+        if TcpStream::connect_timeout(
+            &format!("127.0.0.1:{port}")
+                .parse()
+                .context("invalid stream address")?,
+            Duration::from_millis(100),
+        )
+        .is_ok()
+        {
+            return Ok(Some(child));
+        }
+        if let Some(status) = child.try_wait().context("checking the Phonon server")?
+            && !status.success()
+        {
+            bail!("the Phonon server exited before it was ready");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    bail!("timed out waiting for the Phonon server")
+}
+
+pub fn start_stream(
+    config: &DictationConfig,
+    source: Arc<Mutex<Vec<f32>>>,
+    sample_rate: u32,
+    channels: u16,
+    events: impl Fn(StreamEvent) + Send + Sync + 'static,
+) -> Result<StreamHandle> {
+    if config.stream_url.trim().is_empty() {
+        bail!("dictation stream_url is empty");
+    }
+    let url = config.stream_url.clone();
+    let (stop_tx, stop_rx) = oneshot::channel();
+    let handle = tokio::runtime::Handle::current();
+    handle.spawn(async move {
+        let result = run_stream(url, source, sample_rate, channels, stop_rx, &events).await;
+        events(StreamEvent::Finished(result));
+    });
+    Ok(StreamHandle {
+        stop: Some(stop_tx),
+    })
+}
+
+async fn run_stream(
+    url: String,
+    source: Arc<Mutex<Vec<f32>>>,
+    sample_rate: u32,
+    channels: u16,
+    mut stop_rx: oneshot::Receiver<bool>,
+    events: &(impl Fn(StreamEvent) + Send + Sync + 'static),
+) -> Result<String, String> {
+    let (socket, _) = connect_async(&url)
+        .await
+        .map_err(|error| format!("connecting to the Phonon stream: {error}"))?;
+    let (mut writer, mut reader) = socket.split();
+    writer
+        .send(Message::Text(
+            r#"{"sample_rate":16000,"format":"pcm_f32le"}"#.into(),
+        ))
+        .await
+        .map_err(|error| format!("starting the Phonon stream: {error}"))?;
+    let mut sent = 0_usize;
+    let mut finals = Vec::new();
+    let mut done = None;
+    let mut interval = tokio::time::interval(Duration::from_millis(120));
+    loop {
+        tokio::select! {
+            _ = interval.tick() => {
+                let snapshot = source.lock().map_or_else(|_| Vec::new(), |data| data.clone());
+                let pcm = mono_16k(&snapshot, channels, sample_rate);
+                if pcm.len() > sent {
+                    let mut bytes = Vec::with_capacity((pcm.len() - sent) * 4);
+                    for sample in &pcm[sent..] {
+                        bytes.extend_from_slice(&sample.to_le_bytes());
+                    }
+                    sent = pcm.len();
+                    if writer.send(Message::Binary(bytes.into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
+            signal = &mut stop_rx => {
+                let finish = signal.unwrap_or(false);
+                if !finish {
+                    let _ = writer.close().await;
+                    return Ok(String::new());
+                }
+                let _ = writer.send(Message::Text(r#"{"type":"end"}"#.into())).await;
+                break;
+            }
+            message = reader.next() => {
+                let Some(message) = message else { break; };
+                let message = message.map_err(|error| format!("reading the Phonon stream: {error}"))?;
+                if let Message::Text(text) = message {
+                    handle_stream_message(&text, events, &mut finals, &mut done)?;
+                }
+            }
+        }
+    }
+    let timeout = tokio::time::sleep(Duration::from_secs(10));
+    tokio::pin!(timeout);
+    loop {
+        tokio::select! {
+            () = &mut timeout => break,
+            message = reader.next() => {
+                let Some(message) = message else { break; };
+                let Ok(message) = message else { break; };
+                if let Message::Text(text) = message {
+                    handle_stream_message(&text, events, &mut finals, &mut done)?;
+                }
+            }
+        }
+    }
+    if let Some(text) = done {
+        if text.trim().is_empty() {
+            return Err("dictation returned no text".to_owned());
+        }
+        return Ok(text);
+    }
+    let text = finals.join(" ").trim().to_owned();
+    if text.is_empty() {
+        Err("dictation returned no text".to_owned())
+    } else {
+        Ok(text)
+    }
+}
+
+fn handle_stream_message(
+    text: &str,
+    events: &(impl Fn(StreamEvent) + Send + Sync + 'static),
+    finals: &mut Vec<String>,
+    done: &mut Option<String>,
+) -> Result<(), String> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|error| format!("invalid Phonon message: {error}"))?;
+    match value.get("type").and_then(serde_json::Value::as_str) {
+        Some("partial") => {
+            if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
+                events(StreamEvent::Partial(text.to_owned()));
+            }
+        }
+        Some("final") => {
+            if let Some(text) = value.get("text").and_then(serde_json::Value::as_str)
+                && !text.trim().is_empty()
+            {
+                finals.push(text.trim().to_owned());
+            }
+        }
+        Some("done") => {
+            if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
+                *done = Some(text.to_owned());
+            }
+        }
+        Some("error") => {
+            let message = value
+                .get("message")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unknown Phonon stream error");
+            return Err(message.to_owned());
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn stream_port(url: &str) -> Option<u16> {
+    let authority = url.split("://").nth(1)?.split('/').next()?;
+    authority.rsplit_once(':')?.1.parse().ok()
+}
+
+fn mono_16k(samples: &[f32], channels: u16, sample_rate: u32) -> Vec<f32> {
+    let mono = if channels <= 1 {
+        samples.to_owned()
+    } else {
+        let channels = usize::from(channels);
+        samples
+            .chunks(channels)
+            .map(|frame| frame.iter().sum::<f32>() / channels as f32)
+            .collect()
+    };
+    resample(&mono, sample_rate, SAMPLE_RATE)
 }
 
 pub fn transcribe(samples: &[f32], config: &DictationConfig) -> Result<String> {
@@ -197,6 +450,46 @@ mod tests {
         let samples = vec![0.0; 48_000];
         let resampled = resample(&samples, 48_000, 16_000);
         assert!(resampled.len().abs_diff(16_000) <= 1);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local Phonon server and STUDYBUG_PHONON_TEST_AUDIO"]
+    async fn live_stream_smoke() {
+        let path = std::env::var("STUDYBUG_PHONON_TEST_AUDIO").unwrap();
+        let bytes = fs::read(path).unwrap();
+        let (chunks, _) = bytes.as_chunks::<4>();
+        let samples: Vec<f32> = chunks
+            .iter()
+            .map(|chunk| f32::from_le_bytes(*chunk))
+            .collect();
+        let source = Arc::new(Mutex::new(Vec::new()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let config = DictationConfig::default();
+        let handle = start_stream(&config, Arc::clone(&source), 16_000, 1, move |event| {
+            let _ = tx.send(event);
+        })
+        .unwrap();
+        source.lock().unwrap().extend_from_slice(&samples);
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        handle.stop();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Ok(event) = rx.try_recv() {
+                match event {
+                    StreamEvent::Partial(text) => eprintln!("partial: {text}"),
+                    StreamEvent::Finished(Ok(text)) => {
+                        assert_ne!(text.trim(), "");
+                        return;
+                    }
+                    StreamEvent::Finished(Err(error)) => panic!("{error}"),
+                }
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for the stream"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     #[test]

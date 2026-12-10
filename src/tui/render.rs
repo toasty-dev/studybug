@@ -199,7 +199,9 @@ impl App {
                         format!("{suggestions}  · Tab completes")
                     };
                 }
-                if self.dictation_recorder.is_some() {
+                if let Some(text) = &self.dictation_live {
+                    format!("Listening: {text}")
+                } else if self.dictation_recorder.is_some() {
                     "Listening... press space again to stop".to_owned()
                 } else if self.dictation_busy {
                     "Transcribing with Phonon...".to_owned()

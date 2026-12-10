@@ -98,6 +98,8 @@ impl Default for McpServerConfig {
 pub struct DictationConfig {
     pub enabled: bool,
     pub command: String,
+    pub serve_command: String,
+    pub stream_url: String,
     pub model: String,
 }
 
@@ -106,6 +108,8 @@ impl Default for DictationConfig {
         Self {
             enabled: false,
             command: "fermion transcribe {model} {audio}".to_owned(),
+            serve_command: "fermion serve {model} --port 8010".to_owned(),
+            stream_url: "ws://127.0.0.1:8010/v1/audio/stream".to_owned(),
             model: "phonon-2".to_owned(),
         }
     }

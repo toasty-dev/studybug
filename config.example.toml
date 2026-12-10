@@ -57,7 +57,7 @@ api_key_env = "DEEPSEEK_API_KEY"
 # [mcp.env]
 # SEARCH_API_KEY = "${SEARCH_API_KEY}"
 
-# Optional hold-space dictation. Install Phonon once with:
+# Optional space-toggle dictation. Install Phonon once with:
 #   pip install fermion-research
 # The first transcription downloads the selected model. The command template
 # receives {audio} and {model}; use a different local STT command here if you
@@ -66,3 +66,5 @@ api_key_env = "DEEPSEEK_API_KEY"
 enabled = false
 model = "phonon-2"
 command = "fermion transcribe {model} {audio}"
+serve_command = "fermion serve {model} --port 8010"
+stream_url = "ws://127.0.0.1:8010/v1/audio/stream"

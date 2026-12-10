@@ -151,7 +151,7 @@ Type a command in the goal box and press Enter, or click **Start lesson**. Comma
 /model <id>       change the active provider model
 /provider <name>  switch to another configured provider
 /effort <level>   auto, low, medium, high, xhigh, max
-/dictation on     enable hold-space dictation
+/dictation on     enable space-toggle dictation
 /dictation off    disable dictation
 /dictation model <id>
 /dictation command <shell command with {audio} and optional {model}>
@@ -171,7 +171,7 @@ Dictation is optional and local. Install Phonon once:
 pip install fermion-research
 ```
 
-Enable it with `/dictation on` or the Settings toggle. Make sure `fermion` is on your PATH, or set an absolute path in `[dictation].command`. Hold Space for one second while the goal or thinking box is focused. StudyBug records through the default microphone and sends the audio to `fermion transcribe phonon-2 <file>`. Press Space again to stop; the transcript is inserted into the focused box. The first transcription downloads the Phonon model. Change the model with `/dictation model phonon-2.5-en`, or replace the command with another local STT engine using the `{audio}` and `{model}` placeholders.
+Enable it with `/dictation on` or the Settings toggle. Make sure `fermion` is on your PATH, or set an absolute path in `[dictation].command`/`[dictation].serve_command`. Press Space once while the goal or thinking box is focused to start recording. While recording, keyboard input is ignored except Space, which stops and finishes the transcript; the text is inserted into the focused box. StudyBug starts a local `fermion serve phonon-2` process and streams microphone audio over Phonon's WebSocket endpoint, showing partial text live. If streaming is unavailable it falls back to one-shot `fermion transcribe`. The first run downloads the Phonon model. Change the model with `/dictation model phonon-2.5-en`, or replace the commands with another local STT engine.
 
 ## Starting a lesson
 
@@ -225,7 +225,7 @@ Files are written with a temp-file-and-rename so an interrupted session does not
 - **Map** shows mastery per subject, explicit links, shared concepts, and the latest concept map. The **Lesson flow** and **Subject graph** diagrams are generated as SVG and displayed with Kitty, iTerm2, or Sixel graphics; other terminals get an ASCII fallback.
 - **Settings** edits the active provider, workspace, API key, a six-level effort slider, a dictation toggle, MCP servers, and API style, and shows the learner model.
 - Mouse: click tabs, options, buttons, tree rows, and the confidence bar; drag the confidence bar; scroll the panels. Drop files anywhere on the Study intake.
-- Keyboard: numbers select an option, `Enter` submits or continues, `Delete` removes the selected Study or Library item, `Esc` closes the diagram preview, hold `Space` for one second to start dictation, `Tab` moves between fields, `Ctrl+S` saves Settings, `Ctrl+Q` quits.
+- Keyboard: numbers select an option, `Enter` submits or continues, `Delete` removes the selected Study or Library item, `Esc` closes the diagram preview, `Space` starts or stops dictation, `Tab` moves between fields, `Ctrl+S` saves Settings, `Ctrl+Q` quits.
 - Set `STUDYBUG_NO_IMAGES=1` to force the ASCII diagram fallback.
 
 The confidence slider is deliberately part of every measured question. StudyBug uses confidence and thinking to decide when to probe, when to repair, when to give a hint, and when a correct answer is still too fragile to build on.
@@ -249,7 +249,7 @@ Every model reply must be JSON; StudyBug validates four distinct options and one
 - Diagrams are generated as SVG, rasterized with `resvg`, and sent through the terminal image protocol. Standard question graphs are rendered from structured data locally (function plots, number lines, vectors, bars); free-form diagrams use model-authored SVG as a fallback. Generated Map diagrams use a white page with dark text; question diagrams are forced to a white page and dark text. Halfblocks-only terminals use the text or description fallback instead. Question SVGs are validated as self-contained graphics before rendering.
 - Anthropic reasoning/thinking blocks are ignored in responses. Thinking is disabled by default so JSON output is not starved; set `thinking = true` only if you have tested the provider's behaviour.
 - One active provider per session. Additional providers are kept in the config file and can be loaded from the chips in Settings. `/model`, `/provider`, and `/effort` update the saved config and rebuild the tutor for the next lesson.
-- Dictation requires the external Phonon package, a microphone, and a model download on first use. The model is not committed to the repository; it stays local. Audio is written to a temporary WAV and sent only to the configured local command.
+- Dictation requires the external Phonon package, a microphone, and a model download on first use. The model is not committed to the repository; it stays local. Live audio is streamed to a local Phonon WebSocket server; if that is unavailable, a temporary WAV is sent only to the configured local command.
 - The terminal interface needs a real interactive terminal; mouse capture and alternate screen are enabled.
 - Import extracts text, not images or slide layouts. PDF uses `pdftotext`; Office, OpenDocument, and EPUB containers use `unzip`; legacy Office files use optional converters; images use optional OCR. A scanned PDF with no text layer is rejected rather than OCR'd.
 - Research quality depends on the configured model and web tools. Without a tool, URLs are left unverified.
@@ -258,13 +258,15 @@ Every model reply must be JSON; StudyBug validates four distinct options and one
 
 ## Testing
 
-The suite covers config and secret permissions, provider model/effort switching, slash commands, storage and atomic writes, multiple attachments, import formats (PPTX, XLSX, ODT, EPUB, RTF, notebooks, text), Unicode-safe slugs, white-page SVG generation and rasterization, structured function/number-line/vector/bar diagram rendering, thousandth normalization for decimal answer choices, safety validation for question SVGs, content-based lesson titles, lesson and subject deletion, growing thinking input, question diagram fallback and click preview, mascot poses, slash autocomplete and highlighting, effort slider and dictation toggle controls, local dictation resampling and configurable transcription commands, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, automatic subject choice, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and HTTP round trips through OpenAI-compatible and Anthropic-compatible mocks. 77 library tests and 2 HTTP integration tests pass.
+The suite covers config and secret permissions, provider model/effort switching, slash commands, storage and atomic writes, multiple attachments, import formats (PPTX, XLSX, ODT, EPUB, RTF, notebooks, text), Unicode-safe slugs, white-page SVG generation and rasterization, structured function/number-line/vector/bar diagram rendering, thousandth normalization for decimal answer choices, safety validation for question SVGs, content-based lesson titles, lesson and subject deletion, growing thinking input, question diagram fallback and click preview, mascot poses, slash autocomplete and highlighting, effort slider and dictation toggle controls, local dictation resampling and configurable transcription commands, question validation, graph building, Markdown rendering, the full Measure -> Plan -> Teach -> Repair -> Practice flow with a scripted tutor, automatic subject choice, TUI rendering and mouse selection, Settings save, MCP stdio against a mock server, and HTTP round trips through OpenAI-compatible and Anthropic-compatible mocks. 77 library tests, 2 HTTP integration tests, and 2 ignored live tests pass.
 
-A separate ignored test exercises a live provider and a real PrismSearch MCP server through measure, research, plan, practice, repair, feedback, follow-up, and learner-model generation:
+A separate ignored test exercises a live provider and a real PrismSearch MCP server through measure, research, plan, practice, repair, feedback, follow-up, and learner-model generation. A second ignored test streams a WAV through a running Phonon server:
 
 ```sh
 STUDYBUG_LIVE=1 STUDYBUG_API_KEY="$(head -n1 ~/opencode-go-key)" \
   cargo test --test live_agents -- --ignored --nocapture
+STUDYBUG_PHONON_TEST_AUDIO=/path/to/audio.f32 \
+  cargo test dictation::tests::live_stream_smoke -- --ignored --nocapture
 ```
 
 It was run against `deepseek-v4.1-flash` through OpenCode Go; the research pass called both `fetch_url` and PrismSearch's `web_search`, and every prompt returned valid structured output.

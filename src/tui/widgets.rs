@@ -73,19 +73,6 @@ impl TextInput {
         self.scroll = 0;
     }
 
-    pub fn remove_trailing_space(&mut self) -> bool {
-        let line = &self.lines[self.row];
-        if self.row + 1 == self.lines.len()
-            && self.col == line.chars().count()
-            && line.ends_with(' ')
-        {
-            self.backspace();
-            true
-        } else {
-            false
-        }
-    }
-
     pub fn insert_str(&mut self, value: &str) {
         for character in value.chars() {
             if character == '\r' {

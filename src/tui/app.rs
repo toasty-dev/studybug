@@ -330,6 +330,7 @@ pub(super) enum UiEvent {
     SubjectChosen(std::result::Result<SubjectChoice, String>),
     TestResult(std::result::Result<String, String>),
     Dictation(Option<Focus>, std::result::Result<String, String>),
+    DictationPartial(String),
 }
 
 pub(super) struct PendingStart {
@@ -403,10 +404,12 @@ pub(super) struct App {
     pub diagram_preview_cache: Option<VisualCache>,
     pub diagram_preview_error: Option<String>,
     pub command_help: Option<String>,
-    pub dictation_hold: Option<Instant>,
     pub dictation_target: Option<Focus>,
     pub dictation_recorder: Option<crate::dictation::Recorder>,
+    pub dictation_stream: Option<crate::dictation::StreamHandle>,
+    pub dictation_server: Option<std::process::Child>,
     pub dictation_busy: bool,
+    pub dictation_live: Option<String>,
     pub visual_scroll: usize,
     pub map_visual_rect: Option<Rect>,
     pub image_picker: Option<Picker>,
@@ -528,10 +531,12 @@ impl App {
             diagram_preview_cache: None,
             diagram_preview_error: None,
             command_help: None,
-            dictation_hold: None,
             dictation_target: None,
             dictation_recorder: None,
+            dictation_stream: None,
+            dictation_server: None,
             dictation_busy: false,
+            dictation_live: None,
             visual_scroll: 0,
             map_visual_rect: None,
             image_picker,
@@ -615,8 +620,14 @@ impl App {
                     }
                 }
             }
+            UiEvent::DictationPartial(text) => {
+                if self.dictation_recorder.is_some() {
+                    self.dictation_live = Some(text);
+                }
+            }
             UiEvent::Dictation(target, result) => {
                 self.dictation_busy = false;
+                self.dictation_live = None;
                 match result {
                     Ok(text) => {
                         if let Some(target) = target {
@@ -632,48 +643,12 @@ impl App {
 
     pub fn on_tick(&mut self) {
         self.spinner = self.spinner.wrapping_add(1);
-        self.check_dictation_hold();
         if self
             .toast
             .as_ref()
             .is_some_and(|(_, expires)| Instant::now() >= *expires)
         {
             self.toast = None;
-        }
-    }
-
-    fn check_dictation_hold(&mut self) {
-        if self.dictation_recorder.is_some() || self.dictation_busy {
-            return;
-        }
-        let Some(started) = self.dictation_hold else {
-            return;
-        };
-        if started.elapsed() < Duration::from_secs(1) {
-            return;
-        }
-        self.dictation_hold = None;
-        let Some(target) = self.dictation_target else {
-            return;
-        };
-        match crate::dictation::start() {
-            Ok(recorder) => {
-                match target {
-                    Focus::Goal => {
-                        self.goal.remove_trailing_space();
-                    }
-                    Focus::Thinking => {
-                        self.thinking.remove_trailing_space();
-                    }
-                    Focus::Setting(_) | Focus::None => {}
-                }
-                self.dictation_recorder = Some(recorder);
-                self.toast("Listening. Press space again to stop.");
-            }
-            Err(error) => {
-                self.dictation_target = None;
-                self.toast(format!("Could not start dictation: {error:#}"));
-            }
         }
     }
 
@@ -690,24 +665,82 @@ impl App {
         if !matches!(focus, Focus::Goal | Focus::Thinking) {
             return false;
         }
-        self.dictation_hold = Some(Instant::now());
-        self.dictation_target = Some(focus);
-        match focus {
-            Focus::Goal => self.goal.insert_str(" "),
-            Focus::Thinking => self.thinking.insert_str(" "),
-            Focus::Setting(_) | Focus::None => {}
-        }
+        self.start_dictation(focus);
         true
+    }
+
+    fn start_dictation(&mut self, target: Focus) {
+        let config = self.config.dictation.clone();
+        let recorder = match crate::dictation::start() {
+            Ok(recorder) => recorder,
+            Err(error) => {
+                self.toast(format!("Could not start dictation: {error:#}"));
+                return;
+            }
+        };
+        match crate::dictation::ensure_server(&config) {
+            Ok(child) => {
+                if child.is_some() {
+                    self.dictation_server = child;
+                }
+            }
+            Err(error) => {
+                self.toast(format!(
+                    "Phonon server unavailable; using one-shot dictation: {error}"
+                ));
+            }
+        }
+        let ui = self.ui_tx.clone();
+        let stream = crate::dictation::start_stream(
+            &config,
+            recorder.source(),
+            recorder.sample_rate(),
+            recorder.channels(),
+            move |event| {
+                let event = match event {
+                    crate::dictation::StreamEvent::Partial(text) => UiEvent::DictationPartial(text),
+                    crate::dictation::StreamEvent::Finished(result) => {
+                        UiEvent::Dictation(Some(target), result)
+                    }
+                };
+                let _ = ui.try_send(event);
+            },
+        );
+        match stream {
+            Ok(stream) => {
+                self.dictation_stream = Some(stream);
+                self.dictation_target = Some(target);
+                self.dictation_recorder = Some(recorder);
+                self.dictation_live = None;
+                self.toast("Listening... press space to stop.");
+            }
+            Err(error) => {
+                self.toast(format!(
+                    "Live stream unavailable; recording until stop: {error}"
+                ));
+                self.dictation_target = Some(target);
+                self.dictation_recorder = Some(recorder);
+                self.dictation_live = None;
+            }
+        }
     }
 
     fn stop_dictation(&mut self) {
         let Some(recorder) = self.dictation_recorder.take() else {
             return;
         };
-        let samples = recorder.stop();
         let Some(target) = self.dictation_target.take() else {
             return;
         };
+        self.dictation_live = None;
+        if let Some(stream) = self.dictation_stream.take() {
+            drop(recorder);
+            stream.stop();
+            self.dictation_busy = true;
+            self.toast("Finishing the live transcript...");
+            return;
+        }
+        let samples = recorder.stop();
         self.dictation_busy = true;
         self.toast("Transcribing...");
         let config = self.config.dictation.clone();
@@ -844,12 +877,17 @@ impl App {
             }
             return;
         }
-        if key.code == KeyCode::Char(' ') && self.config.dictation.enabled {
-            if self.handle_dictation_space() {
-                return;
+        if self.dictation_recorder.is_some() {
+            if key.code == KeyCode::Char(' ') {
+                self.stop_dictation();
             }
-        } else if self.dictation_hold.is_some() {
-            self.dictation_hold = None;
+            return;
+        }
+        if key.code == KeyCode::Char(' ')
+            && self.config.dictation.enabled
+            && self.handle_dictation_space()
+        {
+            return;
         }
 
         match self.focus {
@@ -1693,10 +1731,12 @@ impl App {
         self.config = config;
         self.settings.dictation_enabled = enabled;
         if !enabled {
-            self.dictation_hold = None;
             self.dictation_target = None;
-            if let Some(recorder) = self.dictation_recorder.take() {
-                let _ = recorder.stop();
+            self.dictation_live = None;
+            self.dictation_stream.take();
+            self.dictation_recorder.take();
+            if let Some(mut server) = self.dictation_server.take() {
+                let _ = server.kill();
             }
         }
         Ok(())
@@ -2668,10 +2708,20 @@ impl TreeRow {
     }
 }
 
+impl Drop for App {
+    fn drop(&mut self) {
+        self.dictation_stream.take();
+        self.dictation_recorder.take();
+        if let Some(mut server) = self.dictation_server.take() {
+            let _ = server.kill();
+        }
+    }
+}
+
 fn command_help_text(config: &Config) -> String {
     let provider = config.provider.as_str();
     format!(
-        "Slash commands\n/model <id>       change the active provider model\n/provider <name>  switch configured provider\n/effort <level>   auto, low, medium, high, xhigh, max\n/dictation on|off enable hold-space dictation\n/status            show provider, model, effort and dictation\n\nActive provider: {provider}"
+        "Slash commands\n/model <id>       change the active provider model\n/provider <name>  switch configured provider\n/effort <level>   auto, low, medium, high, xhigh, max\n/dictation on|off enable space-toggle dictation\n/status            show provider, model, effort and dictation\n\nActive provider: {provider}"
     )
 }
 

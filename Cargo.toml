@@ -28,6 +28,8 @@ toml = "0.9"
 unicode-width = "0.2"
 meval = "0.2"
 cpal = "0.18"
+tokio-tungstenite = "0.30"
+futures-util = "0.3"
 
 [dev-dependencies]
 tempfile = "3"
