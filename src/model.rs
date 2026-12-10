@@ -580,6 +580,7 @@ fn looks_like_personal_goal(title: &str) -> bool {
         || lower.starts_with("ap ")
         || lower.starts_with("ib ")
         || lower.starts_with("honors ")
+        || matches!(lower.as_str(), "new lesson" | "lesson" | "untitled")
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
