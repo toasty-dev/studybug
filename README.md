@@ -35,7 +35,7 @@ Everything is saved as readable files: subjects, lessons, questions, notes, diag
 
 ### Prebuilt binaries
 
-Download the latest Linux or Windows archive from the [Releases](../../releases) page.
+Download the latest Linux or Windows archive from the [Releases](https://github.com/toasty-dev/studybug/releases) page.
 
 ### Linux
 
