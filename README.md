@@ -181,4 +181,6 @@ Inspired by [LearnHarness](https://learnharness.ai/). No LearnHarness code is us
 
 ## License
 
-MIT.
+Copyright (C) 2026 StudyBug contributors.
+
+GNU GPLv3 (GPL-3.0-only). See [LICENSE](LICENSE).
