@@ -185,7 +185,7 @@ cargo fmt --check
 cargo build --release
 ```
 
-The test suite covers storage, imports, prompts, diagrams, the full teaching flow, TUI rendering, MCP, and HTTP provider round trips. Live provider and Phonon stream tests are ignored by default.
+The library test suite covers storage, imports, prompts, diagrams, the full teaching flow, and TUI rendering. Integration and live tests stay local and are ignored by default.
 
 ## Credits
 
