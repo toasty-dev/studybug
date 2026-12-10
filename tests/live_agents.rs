@@ -21,8 +21,8 @@ async fn live_measure_and_research_use_the_model_and_mcp() {
         .unwrap_or_else(|_| "https://opencode.ai/inference/go/anthropic".to_owned());
     let model =
         std::env::var("STUDYBUG_MODEL").unwrap_or_else(|_| "deepseek-v4.1-flash".to_owned());
-    let mcp_command = std::env::var("STUDYBUG_MCP_COMMAND")
-        .unwrap_or_else(|_| "/home/haze/.local/bin/prismsearch-mcp".to_owned());
+    let mcp_command =
+        std::env::var("STUDYBUG_MCP_COMMAND").unwrap_or_else(|_| "prismsearch-mcp".to_owned());
     let provider = ResolvedProvider {
         name: "opencode".to_owned(),
         kind: ApiKind::Anthropic,
