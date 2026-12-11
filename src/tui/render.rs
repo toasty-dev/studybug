@@ -3186,7 +3186,7 @@ struct MapCanvas {
 fn lesson_map_canvas(lessons: &[LessonState]) -> MapCanvas {
     const CARD_W: i32 = 24;
     const CARD_H: i32 = 6;
-    const COL_GAP: i32 = 4;
+    const COL_GAP: i32 = 8;
     const ROW_GAP: i32 = 2;
     const BAND_COLUMNS: usize = 3;
     if lessons.is_empty() {
@@ -3285,16 +3285,14 @@ fn lesson_map_canvas(lessons: &[LessonState]) -> MapCanvas {
             Phase::Measure => ("pretest", theme::MUTED),
         };
         let steps = lesson.plan.as_ref().map_or(0, |plan| plan.steps.len());
+        let concept_label = if steps == 1 { "concept" } else { "concepts" };
         cards.push(MapCard {
             x: i32::try_from(column).unwrap_or(0) * (CARD_W + COL_GAP),
             y: band_y[band] + i32::try_from(row).unwrap_or(0) * (CARD_H + ROW_GAP),
             width: u16::try_from(CARD_W).unwrap_or(24),
             height: u16::try_from(CARD_H).unwrap_or(6),
             title: lesson.title.clone(),
-            subtitle: format!(
-                "{status} · {steps} concepts · {} answers",
-                lesson.answers.len()
-            ),
+            subtitle: format!("{status} · {steps} {concept_label}"),
             color,
             action: Action::MapLesson(lesson.id.clone()),
         });
@@ -3401,7 +3399,11 @@ fn fit_map(cards: &[MapCard], area: Rect) -> Option<(f32, (f32, f32))> {
     let zoom = ((f32::from(area.width) - 2.0) / world_w)
         .min((f32::from(area.height) - 2.0) / world_h)
         .clamp(0.5, 1.0);
-    Some((zoom, (min_x - 1.0 / zoom, min_y - 1.0 / zoom)))
+    let content_w = world_w * zoom;
+    let content_h = world_h * zoom;
+    let pad_x = ((f32::from(area.width) - content_w) / 2.0).max(1.0);
+    let pad_y = ((f32::from(area.height) - content_h) / 2.0).max(1.0);
+    Some((zoom, (min_x - pad_x / zoom, min_y - pad_y / zoom)))
 }
 
 fn map_card_screen(card: &MapCard, area: Rect, zoom: f32, pan: (f32, f32)) -> Option<Rect> {

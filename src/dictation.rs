@@ -332,6 +332,25 @@ async fn run_stream(
     }
 }
 
+fn live_transcript(finals: &[String], partial: &str) -> String {
+    let mut text = String::new();
+    for segment in finals
+        .iter()
+        .map(String::as_str)
+        .chain(std::iter::once(partial))
+    {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            continue;
+        }
+        if !text.is_empty() && !text.ends_with(char::is_whitespace) {
+            text.push(' ');
+        }
+        text.push_str(segment);
+    }
+    text
+}
+
 fn handle_stream_message(
     text: &str,
     events: &(impl Fn(StreamEvent) + Send + Sync + 'static),
@@ -343,7 +362,7 @@ fn handle_stream_message(
     match value.get("type").and_then(serde_json::Value::as_str) {
         Some("partial") => {
             if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
-                events(StreamEvent::Partial(text.to_owned()));
+                events(StreamEvent::Partial(live_transcript(finals, text)));
             }
         }
         Some("final") => {
@@ -351,11 +370,15 @@ fn handle_stream_message(
                 && !text.trim().is_empty()
             {
                 finals.push(text.trim().to_owned());
+                events(StreamEvent::Partial(live_transcript(finals, "")));
             }
         }
         Some("done") => {
             if let Some(text) = value.get("text").and_then(serde_json::Value::as_str) {
                 *done = Some(text.to_owned());
+                if !text.is_empty() {
+                    events(StreamEvent::Partial(text.to_owned()));
+                }
             }
         }
         Some("error") => {
@@ -543,6 +566,47 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
+    }
+
+    #[test]
+    fn live_transcript_keeps_finalized_segments() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut finals = Vec::new();
+        let mut done = None;
+        let events = move |event| {
+            tx.send(event).unwrap();
+        };
+        handle_stream_message(
+            r#"{"type":"partial","text":"Hello there."}"#,
+            &events,
+            &mut finals,
+            &mut done,
+        )
+        .unwrap();
+        handle_stream_message(
+            r#"{"type":"final","text":"Hello there."}"#,
+            &events,
+            &mut finals,
+            &mut done,
+        )
+        .unwrap();
+        handle_stream_message(
+            r#"{"type":"partial","text":"123 123"}"#,
+            &events,
+            &mut finals,
+            &mut done,
+        )
+        .unwrap();
+        let mut partials = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let StreamEvent::Partial(text) = event {
+                partials.push(text);
+            }
+        }
+        assert_eq!(
+            partials.last().map(String::as_str),
+            Some("Hello there. 123 123")
+        );
     }
 
     #[test]
