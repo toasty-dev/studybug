@@ -122,6 +122,16 @@ impl TextInput {
                 self.select_all();
                 true
             }
+            // Terminals send Ctrl+Backspace as BS (Ctrl+H) and many send Ctrl+W.
+            KeyCode::Char(character)
+                if control && matches!(character.to_ascii_lowercase(), 'h' | 'w') =>
+            {
+                if !self.delete_selection() {
+                    self.delete_word_left();
+                }
+                self.anchor = None;
+                true
+            }
             KeyCode::Char(character) if !control => {
                 if character.is_control() {
                     return false;
@@ -1208,6 +1218,16 @@ mod tests {
         input.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE));
         input.handle_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::CONTROL));
         assert_eq!(input.text(), "");
+    }
+
+    #[test]
+    fn terminal_ctrl_backspace_aliases_delete_words() {
+        for key in ['h', 'w'] {
+            let mut input = TextInput::single("");
+            input.set_text("hello world");
+            input.handle_key(KeyEvent::new(KeyCode::Char(key), KeyModifiers::CONTROL));
+            assert_eq!(input.text(), "hello ", "Ctrl+{key}");
+        }
     }
 
     #[test]
