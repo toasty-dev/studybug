@@ -467,6 +467,30 @@ impl TextInput {
         self.anchor = None;
     }
 
+    pub fn cursor(&self) -> (usize, usize) {
+        (self.row, self.col)
+    }
+
+    pub fn is_cursor_at_end(&self) -> bool {
+        self.row + 1 == self.lines.len() && self.col == self.lines[self.row].chars().count()
+    }
+
+    /// Replace a live transcription segment starting at `start`.
+    ///
+    /// Returns the number of characters now occupied by `text`.
+    pub fn replace_live(&mut self, start: (usize, usize), length: usize, text: &str) -> usize {
+        self.row = start.0.min(self.lines.len() - 1);
+        self.col = start.1.min(self.lines[self.row].chars().count());
+        self.anchor = Some((self.row, self.col));
+        for _ in 0..length {
+            self.move_right();
+        }
+        self.delete_selection();
+        self.insert_str(text);
+        self.anchor = None;
+        text.chars().count()
+    }
+
     pub fn contains(&self, point: (u16, u16)) -> bool {
         self.geometry.as_ref().is_some_and(|geometry| {
             point.0 >= geometry.area.x
@@ -1197,6 +1221,18 @@ mod tests {
         input.handle_key(KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE));
         assert_eq!(input.text(), "hello ");
         assert_eq!(input.selection_range(), None);
+    }
+
+    #[test]
+    fn live_transcription_replaces_its_own_segment() {
+        let mut input = TextInput::single("");
+        input.set_text("hello ");
+        let anchor = input.cursor();
+        let length = input.replace_live(anchor, 0, "wor");
+        assert_eq!(input.text(), "hello wor");
+        input.replace_live(anchor, length, "world");
+        assert_eq!(input.text(), "hello world");
+        assert_eq!(input.cursor(), (0, 11));
     }
 
     #[test]

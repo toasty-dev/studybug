@@ -7,13 +7,16 @@ use super::widgets::{
     ButtonKind, draw_button, draw_field_label, wrap_plain, wrap_styled, wrap_words,
 };
 use crate::graph;
+use crate::graph::SubjectGraph;
 use crate::markdown;
+use crate::model::{LessonState, Phase};
 use crate::store::short_time;
 use crate::theme;
 use crate::visuals;
 use ratatui::Frame;
+use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, BorderType, Borders, Clear, Gauge, Paragraph, Scrollbar, ScrollbarOrientation,
@@ -1945,100 +1948,139 @@ impl App {
     }
 
     fn render_map_visual(&mut self, frame: &mut Frame, area: Rect) {
-        self.map_visual_rect = Some(area);
         let title = match self.visual_mode {
             VisualMode::Lesson => "Lesson flow",
             VisualMode::Subjects => "Subject graph",
         };
+        let title = format!(" {title} · {:.0}% ", self.map_zoom * 100.0);
         let block = Block::new()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(theme::BORDER))
-            .title(Span::styled(
-                format!(" {title} "),
-                Style::default().fg(theme::DIAGRAM_TEXT),
-            ))
-            .style(Style::default().bg(theme::DIAGRAM_BG));
+            .title(Span::styled(title, Style::default().fg(theme::TEXT)))
+            .style(Style::default().bg(theme::BACKDROP));
         let inner = block.inner(area);
         frame.render_widget(block, area);
-        self.hitboxes.push(Hitbox {
-            rect: area,
-            action: Action::OpenMapDiagram,
-        });
+        self.map_visual_rect = Some(inner);
         if inner.width < 4 || inner.height < 3 {
             return;
         }
-        if let Some(picker) = self.image_picker.clone() {
-            let svg = self.visual_svg();
-            let key = hash_text(&svg);
-            if self
-                .visual_cache
-                .as_ref()
-                .is_none_or(|cache| cache.key != key)
-            {
-                match visuals::rasterize(&svg) {
-                    Ok(image) => {
-                        let protocol = picker.new_resize_protocol(image);
-                        self.visual_cache = Some(VisualCache { key, protocol });
-                        self.visual_error = None;
-                    }
-                    Err(error) => {
-                        self.visual_cache = None;
-                        self.visual_error = Some(format!("{error:#}"));
+        frame.render_widget(
+            Block::new().style(Style::default().bg(theme::BACKDROP)),
+            inner,
+        );
+        let map = match self.visual_mode {
+            VisualMode::Lesson => lesson_map_canvas(&self.map_lessons),
+            VisualMode::Subjects => {
+                subject_map_canvas(&self.graph, self.graph.nodes.get(self.map_selected))
+            }
+        };
+        if map.cards.is_empty() {
+            frame.render_widget(
+                Paragraph::new(Span::styled(
+                    if self.visual_mode == VisualMode::Lesson {
+                        "No lessons yet."
+                    } else {
+                        "No subjects yet."
+                    },
+                    Style::default().fg(theme::MUTED),
+                ))
+                .style(Style::default().bg(theme::BACKDROP)),
+                inner,
+            );
+            return;
+        }
+        if (self.map_zoom - 1.0).abs() < f32::EPSILON
+            && self.map_pan.0.abs() < f32::EPSILON
+            && self.map_pan.1.abs() < f32::EPSILON
+            && let Some((zoom, pan)) = fit_map(&map.cards, inner)
+        {
+            self.map_zoom = zoom;
+            self.map_pan = pan;
+        }
+        let zoom = self.map_zoom.max(0.5);
+        let pan = self.map_pan;
+        {
+            let buffer = frame.buffer_mut();
+            for connector in &map.connectors {
+                let Some((x1, y1)) =
+                    map_center_screen(&map.cards[connector.from], inner, zoom, pan)
+                else {
+                    continue;
+                };
+                let Some((x2, y2)) = map_center_screen(&map.cards[connector.to], inner, zoom, pan)
+                else {
+                    continue;
+                };
+                draw_map_line(buffer, inner, x1, y1, x2, y2);
+                if !connector.label.is_empty() {
+                    let mx = i32::midpoint(x1, x2);
+                    let my = i32::midpoint(y1, y2);
+                    if mx >= i32::from(inner.x)
+                        && mx < i32::from(inner.right())
+                        && my >= i32::from(inner.y)
+                        && my < i32::from(inner.bottom())
+                    {
+                        let max = usize::from(inner.right().saturating_sub(mx as u16)).min(20);
+                        buffer.set_stringn(
+                            mx as u16,
+                            my as u16,
+                            truncate_label(&connector.label, max),
+                            max,
+                            Style::default().fg(theme::MUTED).bg(theme::BACKDROP),
+                        );
                     }
                 }
             }
-            if let Some(cache) = self.visual_cache.as_mut() {
-                frame.render_widget(Block::new().style(Style::default().bg(theme::PANEL)), inner);
-                frame.render_stateful_widget(StatefulImage::default(), inner, &mut cache.protocol);
-                return;
+        }
+        for card in &map.cards {
+            let Some(rect) = map_card_screen(card, inner, zoom, pan) else {
+                continue;
+            };
+            let focused = match &card.action {
+                Action::MapLesson(id) => self.map_focus_lesson.as_deref() == Some(id.as_str()),
+                Action::MapSubject(index) => *index == self.map_selected,
+                _ => false,
+            };
+            frame.render_widget(Clear, rect);
+            let node = Block::new()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(Style::default().fg(if focused {
+                    theme::ACCENT
+                } else {
+                    theme::BORDER
+                }))
+                .style(Style::default().bg(theme::PANEL));
+            let node_inner = node.inner(rect);
+            frame.render_widget(node, rect);
+            if node_inner.width < 2 || node_inner.height == 0 {
+                continue;
             }
-        }
-        let text = if let Some(error) = &self.visual_error {
-            format!("The diagram could not be rendered.\n\n{error}")
-        } else {
-            self.visual_ascii()
-        };
-        let scroll = u16::try_from(self.visual_scroll).unwrap_or(u16::MAX);
-        frame.render_widget(
-            Paragraph::new(text).scroll((scroll, 0)).style(
-                Style::default()
-                    .fg(theme::DIAGRAM_TEXT)
-                    .bg(theme::DIAGRAM_BG),
-            ),
-            inner,
-        );
-    }
-
-    pub(super) fn visual_svg(&self) -> String {
-        match self.visual_mode {
-            VisualMode::Lesson => visuals::lesson_network_svg(
-                &self.map_lessons,
-                self.map_lessons.last().map(|lesson| lesson.id.as_str()),
-                self.map_zoom,
-                self.map_pan.0,
-                self.map_pan.1,
-            ),
-            VisualMode::Subjects => visuals::subject_graph_svg(
-                &self.graph,
-                self.graph
-                    .nodes
-                    .get(self.map_selected)
-                    .map(|node| node.slug.as_str()),
-            ),
-        }
-    }
-
-    pub(super) fn visual_ascii(&self) -> String {
-        match self.visual_mode {
-            VisualMode::Lesson => visuals::lesson_network_ascii(&self.map_lessons),
-            VisualMode::Subjects => visuals::subject_graph_ascii(
-                &self.graph,
-                self.graph
-                    .nodes
-                    .get(self.map_selected)
-                    .map(|node| node.slug.as_str()),
-            ),
+            let width = usize::from(node_inner.width);
+            let mut lines = Vec::new();
+            for line in wrap_words(&card.title, width).into_iter().take(2) {
+                lines.push(Line::from(Span::styled(
+                    line,
+                    Style::default()
+                        .fg(theme::TEXT)
+                        .add_modifier(Modifier::BOLD),
+                )));
+            }
+            for line in wrap_words(&card.subtitle, width).into_iter().take(1) {
+                lines.push(Line::from(Span::styled(
+                    line,
+                    Style::default().fg(card.color),
+                )));
+            }
+            frame.render_widget(
+                Paragraph::new(lines).style(Style::default().bg(theme::PANEL)),
+                node_inner,
+            );
+            self.hitboxes.push(Hitbox {
+                rect,
+                action: card.action.clone(),
+            });
         }
     }
 
@@ -3116,6 +3158,335 @@ impl App {
         if enabled {
             self.modal_hitboxes.push(Hitbox { rect, action });
         }
+    }
+}
+
+struct MapCard {
+    x: i32,
+    y: i32,
+    width: u16,
+    height: u16,
+    title: String,
+    subtitle: String,
+    color: Color,
+    action: Action,
+}
+
+struct MapConnector {
+    from: usize,
+    to: usize,
+    label: String,
+}
+
+struct MapCanvas {
+    cards: Vec<MapCard>,
+    connectors: Vec<MapConnector>,
+}
+
+fn lesson_map_canvas(lessons: &[LessonState]) -> MapCanvas {
+    const CARD_W: i32 = 24;
+    const CARD_H: i32 = 6;
+    const COL_GAP: i32 = 4;
+    const ROW_GAP: i32 = 2;
+    const BAND_COLUMNS: usize = 3;
+    if lessons.is_empty() {
+        return MapCanvas {
+            cards: Vec::new(),
+            connectors: Vec::new(),
+        };
+    }
+    let ids: std::collections::BTreeMap<&str, usize> = lessons
+        .iter()
+        .enumerate()
+        .map(|(index, lesson)| (lesson.id.as_str(), index))
+        .collect();
+    let mut concept_owner = std::collections::BTreeMap::new();
+    for (index, lesson) in lessons.iter().enumerate() {
+        if let Some(plan) = &lesson.plan {
+            for step in &plan.steps {
+                concept_owner
+                    .entry(step.concept.to_lowercase())
+                    .or_insert(index);
+            }
+        }
+    }
+    let mut connectors = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (index, lesson) in lessons.iter().enumerate() {
+        for id in &lesson.followups {
+            if let Some(&to) = ids.get(id.as_str())
+                && seen.insert((index, to, "next".to_owned()))
+            {
+                connectors.push(MapConnector {
+                    from: index,
+                    to,
+                    label: "next".to_owned(),
+                });
+            }
+        }
+        if let Some(plan) = &lesson.plan {
+            for step in &plan.steps {
+                for dependency in &step.depends_on {
+                    if let Some(&from) = concept_owner.get(&dependency.to_lowercase())
+                        && from != index
+                        && seen.insert((from, index, dependency.clone()))
+                    {
+                        connectors.push(MapConnector {
+                            from,
+                            to: index,
+                            label: dependency.clone(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+    let mut levels = vec![0_usize; lessons.len()];
+    for _ in 0..lessons.len() {
+        let mut changed = false;
+        for connector in &connectors {
+            if levels[connector.to] < levels[connector.from].saturating_add(1)
+                && levels[connector.from] < lessons.len() - 1
+            {
+                levels[connector.to] = levels[connector.from] + 1;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let columns = levels.iter().max().map_or(1, |level| level + 1);
+    let bands = columns.div_ceil(BAND_COLUMNS);
+    let mut band_rows = vec![0_usize; bands];
+    let mut rows = vec![0_usize; columns];
+    for level in &levels {
+        rows[*level] += 1;
+        band_rows[*level / BAND_COLUMNS] = band_rows[*level / BAND_COLUMNS].max(rows[*level]);
+    }
+    let mut band_y = vec![0_i32; bands];
+    for band in 1..bands {
+        band_y[band] =
+            band_y[band - 1] + i32::try_from(band_rows[band - 1]).unwrap_or(1) * (CARD_H + ROW_GAP);
+    }
+    let mut next_row = vec![0_usize; columns];
+    let mut cards = Vec::with_capacity(lessons.len());
+    for (index, lesson) in lessons.iter().enumerate() {
+        let level = levels[index];
+        let row = next_row[level];
+        next_row[level] += 1;
+        let band = level / BAND_COLUMNS;
+        let column = level % BAND_COLUMNS;
+        let (status, color) = match lesson.phase {
+            Phase::Done => ("finished", theme::SUCCESS),
+            Phase::Practice => ("practice", theme::WARNING),
+            Phase::Teach => ("teaching", theme::TEAL),
+            Phase::Plan => ("planning", theme::ACCENT),
+            Phase::Measure => ("pretest", theme::MUTED),
+        };
+        let steps = lesson.plan.as_ref().map_or(0, |plan| plan.steps.len());
+        cards.push(MapCard {
+            x: i32::try_from(column).unwrap_or(0) * (CARD_W + COL_GAP),
+            y: band_y[band] + i32::try_from(row).unwrap_or(0) * (CARD_H + ROW_GAP),
+            width: u16::try_from(CARD_W).unwrap_or(24),
+            height: u16::try_from(CARD_H).unwrap_or(6),
+            title: lesson.title.clone(),
+            subtitle: format!(
+                "{status} · {steps} concepts · {} answers",
+                lesson.answers.len()
+            ),
+            color,
+            action: Action::MapLesson(lesson.id.clone()),
+        });
+    }
+    MapCanvas { cards, connectors }
+}
+
+fn subject_map_canvas(
+    graph: &SubjectGraph,
+    focused: Option<&crate::graph::SubjectNode>,
+) -> MapCanvas {
+    const CARD_W: f32 = 20.0;
+    const CARD_H: f32 = 5.0;
+    if graph.nodes.is_empty() {
+        return MapCanvas {
+            cards: Vec::new(),
+            connectors: Vec::new(),
+        };
+    }
+    let radius = 9.0 + graph.nodes.len() as f32 * 2.2;
+    let center_x = radius + CARD_W / 2.0 + 2.0;
+    let center_y = radius + CARD_H / 2.0 + 2.0;
+    let positions: Vec<(f32, f32)> = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(index, _)| {
+            let angle = -std::f32::consts::FRAC_PI_2
+                + std::f32::consts::TAU * index as f32 / graph.nodes.len() as f32;
+            (
+                center_x + radius * angle.cos() - CARD_W / 2.0,
+                center_y + radius * angle.sin() - CARD_H / 2.0,
+            )
+        })
+        .collect();
+    let index_by_title = |title: &str| {
+        graph
+            .nodes
+            .iter()
+            .position(|node| node.title.eq_ignore_ascii_case(title))
+    };
+    let mut connectors = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for edge in &graph.edges {
+        let (Some(from), Some(to)) = (index_by_title(&edge.from), index_by_title(&edge.to)) else {
+            continue;
+        };
+        if from == to {
+            continue;
+        }
+        let label = if edge.concept.is_empty() {
+            edge.relation.clone()
+        } else {
+            edge.concept.clone()
+        };
+        if seen.insert((from, to, label.clone())) {
+            connectors.push(MapConnector { from, to, label });
+        }
+    }
+    let cards = graph
+        .nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| {
+            let (x, y) = positions[index];
+            MapCard {
+                x: x.round() as i32,
+                y: y.round() as i32,
+                width: CARD_W as u16,
+                height: CARD_H as u16,
+                title: node.title.clone(),
+                subtitle: format!(
+                    "{}% mastery · {} lessons",
+                    node.progress.mastery, node.progress.lessons
+                ),
+                color: if focused.is_some_and(|focus| focus.slug == node.slug) {
+                    theme::ACCENT
+                } else {
+                    theme::TEAL
+                },
+                action: Action::MapSubject(index),
+            }
+        })
+        .collect();
+    MapCanvas { cards, connectors }
+}
+
+fn fit_map(cards: &[MapCard], area: Rect) -> Option<(f32, (f32, f32))> {
+    if cards.is_empty() || area.width < 4 || area.height < 4 {
+        return None;
+    }
+    let min_x = cards.iter().map(|card| card.x).min()? as f32;
+    let min_y = cards.iter().map(|card| card.y).min()? as f32;
+    let max_x = cards
+        .iter()
+        .map(|card| card.x as f32 + f32::from(card.width))
+        .fold(f32::MIN, f32::max);
+    let max_y = cards
+        .iter()
+        .map(|card| card.y as f32 + f32::from(card.height))
+        .fold(f32::MIN, f32::max);
+    let world_w = (max_x - min_x).max(1.0);
+    let world_h = (max_y - min_y).max(1.0);
+    let zoom = ((f32::from(area.width) - 2.0) / world_w)
+        .min((f32::from(area.height) - 2.0) / world_h)
+        .clamp(0.5, 1.0);
+    Some((zoom, (min_x - 1.0 / zoom, min_y - 1.0 / zoom)))
+}
+
+fn map_card_screen(card: &MapCard, area: Rect, zoom: f32, pan: (f32, f32)) -> Option<Rect> {
+    let left = f32::from(area.x) + (card.x as f32 - pan.0) * zoom;
+    let top = f32::from(area.y) + (card.y as f32 - pan.1) * zoom;
+    let right = left + f32::from(card.width) * zoom;
+    let bottom = top + f32::from(card.height) * zoom;
+    let clipped_left = left.max(f32::from(area.x));
+    let clipped_top = top.max(f32::from(area.y));
+    let clipped_right = right.min(f32::from(area.right()));
+    let clipped_bottom = bottom.min(f32::from(area.bottom()));
+    let width = (clipped_right - clipped_left).round() as i32;
+    let height = (clipped_bottom - clipped_top).round() as i32;
+    if width < 3 || height < 3 {
+        return None;
+    }
+    Some(Rect {
+        x: clipped_left.round() as u16,
+        y: clipped_top.round() as u16,
+        width: (width as u16).min(area.width),
+        height: (height as u16).min(area.height),
+    })
+}
+
+fn map_center_screen(card: &MapCard, area: Rect, zoom: f32, pan: (f32, f32)) -> Option<(i32, i32)> {
+    let x = f32::from(area.x) + (card.x as f32 + f32::from(card.width) / 2.0 - pan.0) * zoom;
+    let y = f32::from(area.y) + (card.y as f32 + f32::from(card.height) / 2.0 - pan.1) * zoom;
+    let x = x.round() as i32;
+    let y = y.round() as i32;
+    (x >= i32::from(area.x)
+        && x < i32::from(area.right())
+        && y >= i32::from(area.y)
+        && y < i32::from(area.bottom()))
+    .then_some((x, y))
+}
+
+fn draw_map_line(buffer: &mut Buffer, area: Rect, mut x: i32, mut y: i32, x2: i32, y2: i32) {
+    let dx = (x2 - x).abs();
+    let sx = if x < x2 { 1 } else { -1 };
+    let dy = -(y2 - y).abs();
+    let sy = if y < y2 { 1 } else { -1 };
+    let mut error = dx + dy;
+    let symbol = if dx >= dy.abs() * 2 {
+        "─"
+    } else if dy.abs() >= dx * 2 {
+        "│"
+    } else if (x2 >= x) == (y2 >= y) {
+        "╲"
+    } else {
+        "╱"
+    };
+    loop {
+        if x >= i32::from(area.x)
+            && x < i32::from(area.right())
+            && y >= i32::from(area.y)
+            && y < i32::from(area.bottom())
+            && let Some(cell) = buffer.cell_mut((x as u16, y as u16))
+        {
+            cell.set_symbol(symbol);
+            cell.set_style(Style::default().fg(theme::FAINT).bg(theme::BACKDROP));
+        }
+        if x == x2 && y == y2 {
+            break;
+        }
+        let doubled = 2 * error;
+        if doubled >= dy {
+            error += dy;
+            x += sx;
+        }
+        if doubled <= dx {
+            error += dx;
+            y += sy;
+        }
+    }
+}
+
+fn truncate_label(value: &str, max: usize) -> String {
+    if value.chars().count() <= max {
+        value.to_owned()
+    } else {
+        value
+            .chars()
+            .take(max.saturating_sub(1))
+            .collect::<String>()
+            + "…"
     }
 }
 

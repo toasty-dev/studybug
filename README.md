@@ -34,7 +34,7 @@ Another heavily AI assisted project, I needed this for my mid terms and thought 
 - **It adapts.** Confidence, thinking, hints, and practice results feed the next lesson.
 - **It teaches the tools.** Formulas come with each question, their symbols, why they apply, and how to use them.
 - **It splits dense material.** A semester review becomes a focused series of lessons, not one crowded session.
-- **It works visually.** Standard graphs and flowcharts are rendered locally; the lesson map expands as topics are added.
+- **It works visually.** Standard graphs and flowcharts render locally. The lesson map is a clickable canvas that expands as topics are added.
 
 ## Install
 
@@ -147,7 +147,8 @@ The command name is highlighted, matching commands appear in the footer, and Tab
 - `Ctrl+Left` and `Ctrl+Right` move by word; `Ctrl+Backspace` and `Ctrl+Delete` delete by word.
 - `Shift` plus an arrow selects text; `Ctrl+A` selects everything.
 - Click or drag in a text field to place the caret or select text.
-- In the Map tab, scroll over a diagram to zoom and drag to pan.
+- In the Map tab, scroll over the lesson canvas to zoom and drag to pan.
+- Click a lesson or subject card to inspect its links and underlying concepts.
 
 ### Dictation
 
@@ -157,7 +158,7 @@ Optional, local, and off by default.
 pip install fermion-research
 ```
 
-Enable it with `/dictation on` or the Settings toggle. Put `fermion` on your PATH. Press Space in the goal or thinking box to start recording, and Space again to stop. While recording, keyboard input is ignored. Partial text appears live; the final transcript is inserted into the box. Phonon starts a local server on port 8010 and downloads its model on first use.
+Enable it with `/dictation on` or the Settings toggle. Put `fermion` on your PATH. Press Space in the goal or thinking box to start recording, and Space again to stop. While recording, keyboard input is ignored. Recognized text is inserted into the active box as it arrives; stopping replaces the live partial with the final transcript. Phonon starts a local server on port 8010 and downloads its model on first use.
 
 ## What gets saved
 

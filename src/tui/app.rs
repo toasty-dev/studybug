@@ -118,7 +118,8 @@ pub(super) enum Action {
     ConfirmFinish,
     DeleteSelected,
     ConfirmDelete,
-    OpenMapDiagram,
+    MapLesson(String),
+    MapSubject(usize),
     OpenQuestionDiagram,
     CloseDiagramPreview,
     HistoryQuestion(usize),
@@ -357,6 +358,13 @@ pub(super) struct PendingStart {
     pub attachments: Vec<(String, String)>,
 }
 
+struct DictationInsert {
+    target: Focus,
+    anchor: (usize, usize),
+    length: usize,
+    prefix_space: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct StartOptions {
     pub import_paths: Vec<PathBuf>,
@@ -414,14 +422,12 @@ pub(super) struct App {
     pub map_detail: String,
     pub map_scroll: usize,
     pub map_lessons: Vec<LessonState>,
+    pub map_focus_lesson: Option<String>,
     pub map_zoom: f32,
     pub map_pan: (f32, f32),
     pub dragging_map: bool,
-    pub map_drag_distance: f32,
     pub map_last_mouse: (u16, u16),
     pub visual_mode: VisualMode,
-    pub visual_cache: Option<VisualCache>,
-    pub visual_error: Option<String>,
     pub question_visual_cache: Option<VisualCache>,
     pub question_visual_error: Option<String>,
     pub diagram_preview: Option<DiagramPreview>,
@@ -436,7 +442,7 @@ pub(super) struct App {
     pub dictation_server: Option<std::process::Child>,
     pub dictation_busy: bool,
     pub dictation_live: Option<String>,
-    pub visual_scroll: usize,
+    dictation_insert: Option<DictationInsert>,
     pub map_visual_rect: Option<Rect>,
     pub image_picker: Option<Picker>,
     pub settings: SettingsForm,
@@ -549,14 +555,12 @@ impl App {
             map_detail: String::new(),
             map_scroll: 0,
             map_lessons: Vec::new(),
+            map_focus_lesson: None,
             map_zoom: 1.0,
             map_pan: (0.0, 0.0),
             dragging_map: false,
-            map_drag_distance: 0.0,
             map_last_mouse: (0, 0),
             visual_mode: VisualMode::Lesson,
-            visual_cache: None,
-            visual_error: None,
             question_visual_cache: None,
             question_visual_error: None,
             diagram_preview: None,
@@ -571,7 +575,7 @@ impl App {
             dictation_server: None,
             dictation_busy: false,
             dictation_live: None,
-            visual_scroll: 0,
+            dictation_insert: None,
             map_visual_rect: None,
             image_picker,
             settings,
@@ -656,21 +660,26 @@ impl App {
                 }
             }
             UiEvent::DictationPartial(text) => {
-                if self.dictation_recorder.is_some() {
-                    self.dictation_live = Some(text);
+                if self.dictation_insert.is_some() || self.dictation_target.is_some() {
+                    self.dictation_live = Some(text.clone());
+                    self.apply_dictation_partial(&text);
                 }
             }
             UiEvent::Dictation(target, result) => {
                 self.dictation_busy = false;
                 self.dictation_live = None;
+                self.dictation_target = None;
                 match result {
                     Ok(text) => {
                         if let Some(target) = target {
-                            self.insert_dictation(target, &text);
+                            self.finish_dictation(target, &text);
                         }
                         self.toast("Dictation inserted.");
                     }
-                    Err(error) => self.toast(format!("Dictation failed: {error}")),
+                    Err(error) => {
+                        self.dictation_insert = None;
+                        self.toast(format!("Dictation failed: {error}"));
+                    }
                 }
             }
         }
@@ -713,6 +722,22 @@ impl App {
                 return;
             }
         };
+        let (anchor, prefix_space) = if let Some(input) = self.input_mut(target) {
+            input.clear_selection();
+            let anchor = input.cursor();
+            let prefix_space = input.is_cursor_at_end()
+                && !input.text().trim().is_empty()
+                && !input.text().ends_with(char::is_whitespace);
+            (anchor, prefix_space)
+        } else {
+            return;
+        };
+        self.dictation_insert = Some(DictationInsert {
+            target,
+            anchor,
+            length: 0,
+            prefix_space,
+        });
         match crate::dictation::ensure_server(&config) {
             Ok(child) => {
                 if child.is_some() {
@@ -764,10 +789,9 @@ impl App {
         let Some(recorder) = self.dictation_recorder.take() else {
             return;
         };
-        let Some(target) = self.dictation_target.take() else {
+        let Some(target) = self.dictation_target else {
             return;
         };
-        self.dictation_live = None;
         if let Some(stream) = self.dictation_stream.take() {
             drop(recorder);
             stream.stop();
@@ -785,6 +809,36 @@ impl App {
                 .map_err(|error| format!("{error:#}"));
             let _ = ui.blocking_send(UiEvent::Dictation(Some(target), result));
         });
+    }
+
+    fn apply_dictation_partial(&mut self, text: &str) {
+        let Some(insert) = self.dictation_insert.as_ref() else {
+            return;
+        };
+        let target = insert.target;
+        let anchor = insert.anchor;
+        let length = insert.length;
+        let payload = dictation_payload(text, insert.prefix_space);
+        if let Some(input) = self.input_mut(target) {
+            let length = input.replace_live(anchor, length, &payload);
+            if let Some(insert) = self.dictation_insert.as_mut() {
+                insert.length = length;
+            }
+        }
+    }
+
+    fn finish_dictation(&mut self, target: Focus, text: &str) {
+        let Some(insert) = self.dictation_insert.take() else {
+            self.insert_dictation(target, text);
+            return;
+        };
+        let payload = dictation_payload(text, insert.prefix_space);
+        if payload.is_empty() {
+            return;
+        }
+        if let Some(input) = self.input_mut(insert.target) {
+            input.replace_live(insert.anchor, insert.length, &payload);
+        }
     }
 
     fn insert_dictation(&mut self, target: Focus, text: &str) {
@@ -936,6 +990,9 @@ impl App {
             if key.code == KeyCode::Char(' ') {
                 self.stop_dictation();
             }
+            return;
+        }
+        if self.dictation_insert.is_some() || self.dictation_busy {
             return;
         }
         if key.code == KeyCode::Char(' ')
@@ -1279,13 +1336,19 @@ impl App {
                     return;
                 }
                 if self.tab == Tab::Map
-                    && self.image_picker.is_some()
                     && self
                         .map_visual_rect
                         .is_some_and(|rect| contains(rect, point))
                 {
+                    if let Some(hit) = self.hitboxes.iter().rev().find(|hit| {
+                        contains(hit.rect, point)
+                            && matches!(hit.action, Action::MapLesson(_) | Action::MapSubject(_))
+                    }) {
+                        let action = hit.action.clone();
+                        self.handle_action(action);
+                        return;
+                    }
                     self.dragging_map = true;
-                    self.map_drag_distance = 0.0;
                     self.map_last_mouse = point;
                     return;
                 }
@@ -1319,18 +1382,14 @@ impl App {
             MouseEventKind::Drag(MouseButton::Left) if self.dragging_map => {
                 let dx = f32::from(mouse.column) - f32::from(self.map_last_mouse.0);
                 let dy = f32::from(mouse.row) - f32::from(self.map_last_mouse.1);
-                self.map_pan.0 -= dx * 18.0 / self.map_zoom;
-                self.map_pan.1 -= dy * 24.0 / self.map_zoom;
-                self.map_drag_distance += dx.abs() + dy.abs();
+                self.map_pan.0 -= dx / self.map_zoom;
+                self.map_pan.1 -= dy / self.map_zoom;
                 self.map_last_mouse = (mouse.column, mouse.row);
             }
             MouseEventKind::Drag(MouseButton::Left) if self.dragging_slider => {
                 self.set_confidence_from_x(mouse.column);
             }
             MouseEventKind::Up(MouseButton::Left) => {
-                if self.dragging_map && self.map_drag_distance < 2.0 {
-                    self.open_map_diagram();
-                }
                 self.dragging_slider = false;
                 self.dragging_text = false;
                 self.dragging_map = false;
@@ -1417,14 +1476,10 @@ impl App {
                     .map_visual_rect
                     .is_some_and(|rect| contains(rect, self.mouse_pos))
                 {
-                    if self.image_picker.is_some() {
-                        if direction < 0 {
-                            self.map_zoom = (self.map_zoom * 1.12).min(4.0);
-                        } else {
-                            self.map_zoom = (self.map_zoom / 1.12).max(0.35);
-                        }
+                    if direction < 0 {
+                        self.map_zoom = (self.map_zoom * 1.12).min(2.5);
                     } else {
-                        self.visual_scroll = scroll_by(self.visual_scroll, step);
+                        self.map_zoom = (self.map_zoom / 1.12).max(0.5);
                     }
                 } else {
                     self.map_scroll = scroll_by(self.map_scroll, step);
@@ -1514,7 +1569,13 @@ impl App {
             }
             Action::DeleteSelected => self.request_delete_selected(),
             Action::ConfirmDelete => self.confirm_delete_selected(),
-            Action::OpenMapDiagram => self.open_map_diagram(),
+            Action::MapLesson(id) => self.select_map_lesson(&id),
+            Action::MapSubject(index) => {
+                self.visual_mode = VisualMode::Lesson;
+                self.map_zoom = 1.0;
+                self.map_pan = (0.0, 0.0);
+                self.select_map(index);
+            }
             Action::OpenQuestionDiagram => self.open_question_diagram(),
             Action::CloseDiagramPreview => self.diagram_preview = None,
             Action::HistoryQuestion(index) => {
@@ -1599,9 +1660,8 @@ impl App {
             Action::SettingsClearKey => self.clear_stored_key(),
             Action::VisualMode(mode) => {
                 self.visual_mode = mode;
-                self.visual_cache = None;
-                self.visual_error = None;
-                self.visual_scroll = 0;
+                self.map_zoom = 1.0;
+                self.map_pan = (0.0, 0.0);
             }
             Action::LoadProvider(name) => {
                 if let Some(provider) = self.config.providers.get(&name).cloned() {
@@ -1921,6 +1981,7 @@ impl App {
         self.settings.dictation_enabled = enabled;
         if !enabled {
             self.dictation_target = None;
+            self.dictation_insert = None;
             self.dictation_live = None;
             self.dictation_stream.take();
             self.dictation_recorder.take();
@@ -2118,20 +2179,62 @@ impl App {
         }
     }
 
-    fn open_map_diagram(&mut self) {
-        let svg = self.visual_svg();
-        let title = match self.visual_mode {
-            VisualMode::Lesson => "Lesson flow",
-            VisualMode::Subjects => "Subject graph",
+    fn select_map_lesson(&mut self, id: &str) {
+        let Some(lesson) = self
+            .map_lessons
+            .iter()
+            .find(|lesson| lesson.id == id)
+            .cloned()
+        else {
+            return;
         };
-        self.diagram_preview_cache = None;
-        self.diagram_preview_error = None;
-        self.diagram_preview = Some(DiagramPreview {
-            title: title.to_owned(),
-            svg,
-            alt: self.visual_ascii(),
-            zoom: 1.0,
-        });
+        self.map_focus_lesson = Some(id.to_owned());
+        self.map_scroll = 0;
+        let mut out = format!(
+            "# {}\n\n**{}** · {}\n\n",
+            lesson.title,
+            lesson.subject_title,
+            lesson.student_state()
+        );
+        if !lesson.goal.trim().is_empty() {
+            out.push_format(format_args!("**Goal:** {}\n\n", lesson.goal));
+        }
+        if let Some(plan) = &lesson.plan {
+            out.push_format(format_args!("{}\n\n", plan.summary));
+            out.push_str("## Concepts\n\n");
+            for step in &plan.steps {
+                out.push_format(format_args!("- **{}**", step.concept));
+                if !step.depends_on.is_empty() {
+                    out.push_format(format_args!(" · needs {}", step.depends_on.join(", ")));
+                }
+                out.push('\n');
+            }
+            out.push('\n');
+        }
+        if !lesson.followups.is_empty() {
+            out.push_str("## Leads to\n\n");
+            for next in &lesson.followups {
+                if let Some(title) = self
+                    .map_lessons
+                    .iter()
+                    .find(|candidate| &candidate.id == next)
+                    .map(|candidate| candidate.title.as_str())
+                {
+                    out.push_format(format_args!("- {title}\n"));
+                }
+            }
+            out.push('\n');
+        }
+        out.push_format(format_args!(
+            "{} questions answered · {} correct\n",
+            lesson.answers.len(),
+            lesson
+                .answers
+                .iter()
+                .filter(|answer| answer.correct)
+                .count()
+        ));
+        self.map_detail = out;
     }
 
     fn open_question_diagram(&mut self) {
@@ -2522,6 +2625,9 @@ impl App {
         self.map_detail.clear();
         self.map_scroll = 0;
         self.map_lessons.clear();
+        self.map_focus_lesson = None;
+        self.map_zoom = 1.0;
+        self.map_pan = (0.0, 0.0);
         let Some(node) = self.graph.nodes.get(self.map_selected).cloned() else {
             return;
         };
@@ -2595,6 +2701,7 @@ impl App {
             }
             self.map_lessons
                 .sort_by(|left, right| left.created.cmp(&right.created));
+            self.map_focus_lesson = self.map_lessons.last().map(|lesson| lesson.id.clone());
             if !self.map_lessons.is_empty() {
                 out.push_str("## Lessons\n\n");
                 for lesson in &self.map_lessons {
@@ -2955,6 +3062,18 @@ pub fn expand_tilde(value: &str) -> PathBuf {
     PathBuf::from(value)
 }
 
+fn dictation_payload(text: &str, prefix_space: bool) -> String {
+    let text = text.trim();
+    if text.is_empty() {
+        return String::new();
+    }
+    if prefix_space && !text.starts_with(char::is_whitespace) {
+        format!(" {text}")
+    } else {
+        text.to_owned()
+    }
+}
+
 fn scroll_by(current: usize, delta: i32) -> usize {
     if delta < 0 {
         current.saturating_sub(delta.unsigned_abs() as usize)
@@ -3024,5 +3143,51 @@ mod app_tests {
         let paths = parse_dropped_paths(&text);
         assert_eq!(paths, vec![first, second]);
         assert_eq!(parse_dropped_paths("not a file").len(), 0);
+    }
+
+    #[test]
+    fn dictation_payload_keeps_one_separator() {
+        assert_eq!(dictation_payload("hello", true), " hello");
+        assert_eq!(dictation_payload("  hello", true), " hello");
+        assert_eq!(dictation_payload("", true), "");
+        assert_eq!(dictation_payload("hello", false), "hello");
+    }
+
+    #[tokio::test]
+    async fn live_dictation_replaces_the_previous_partial() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            config_dir: dir.path().join("config"),
+            config_file: dir.path().join("config/config.toml"),
+            secrets_file: dir.path().join("config/secrets.toml"),
+        };
+        let config = Config {
+            workspace: dir.path().join("workspace"),
+            ..Config::default()
+        };
+        let (ui_tx, _ui_rx) = mpsc::channel(8);
+        let mut app = App::new(
+            paths,
+            config,
+            Secrets::default(),
+            ui_tx,
+            StartOptions::default(),
+            None,
+        )
+        .unwrap();
+        app.goal.set_text("hello");
+        let anchor = app.goal.cursor();
+        app.dictation_insert = Some(DictationInsert {
+            target: Focus::Goal,
+            anchor,
+            length: 0,
+            prefix_space: true,
+        });
+        app.apply_dictation_partial("wor");
+        assert_eq!(app.goal.text(), "hello wor");
+        app.apply_dictation_partial("world");
+        assert_eq!(app.goal.text(), "hello world");
+        app.finish_dictation(Focus::Goal, "world!");
+        assert_eq!(app.goal.text(), "hello world!");
     }
 }

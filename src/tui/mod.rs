@@ -147,9 +147,9 @@ mod tests {
     use crate::config::{Config, Paths, ProviderConfig, Secrets};
     use crate::graph::{SubjectGraph, SubjectNode};
     use crate::model::{
-        Concept, Importance, LessonPlan, LessonSummary, MeasurePlan, Phase, QuestionRecord,
-        QuestionSpec, QuestionVisual, ResearchBrief, Stage, SubjectProgress, VisualKind,
-        VisualSeries,
+        Concept, Importance, LessonPlan, LessonState, LessonSummary, MeasurePlan, Phase,
+        QuestionRecord, QuestionSpec, QuestionVisual, ResearchBrief, Stage, SubjectProgress,
+        VisualKind, VisualSeries,
     };
     use crate::session::SessionView;
     use async_trait::async_trait;
@@ -818,6 +818,63 @@ mod tests {
         app.handle_ui_event(UiEvent::Input(Event::Mouse(mouse)));
         let text = screen(&mut app, 120, 40);
         assert!(text.contains("Geometry"));
+    }
+
+    #[tokio::test]
+    async fn map_canvas_selects_lessons_and_subjects() {
+        let (mut app, _dir) = fixture();
+        app.tab = Tab::Map;
+        app.visual_mode = VisualMode::Lesson;
+        app.graph = SubjectGraph {
+            nodes: vec![SubjectNode {
+                slug: "geometry".to_owned(),
+                title: "Geometry".to_owned(),
+                progress: SubjectProgress::default(),
+            }],
+            edges: Vec::new(),
+        };
+        app.map_selected = 0;
+        app.map_lessons = vec![LessonState {
+            id: "lesson-1".to_owned(),
+            title: "Vectors".to_owned(),
+            subject_title: "Geometry".to_owned(),
+            phase: Phase::Teach,
+            ..LessonState::default()
+        }];
+        let text = screen(&mut app, 140, 50);
+        assert!(text.contains("Vectors"));
+        let hit = app
+            .hitboxes
+            .iter()
+            .find(|hit| matches!(&hit.action, Action::MapLesson(id) if id == "lesson-1"))
+            .cloned()
+            .expect("lesson node");
+        let mouse = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: hit.rect.x + 1,
+            row: hit.rect.y + 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.handle_ui_event(UiEvent::Input(Event::Mouse(mouse)));
+        assert_eq!(app.map_focus_lesson.as_deref(), Some("lesson-1"));
+        assert!(app.map_detail.contains("# Vectors"));
+
+        app.visual_mode = VisualMode::Subjects;
+        let _ = screen(&mut app, 140, 50);
+        let hit = app
+            .hitboxes
+            .iter()
+            .find(|hit| matches!(hit.action, Action::MapSubject(0)))
+            .cloned()
+            .expect("subject node");
+        let mouse = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: hit.rect.x + 1,
+            row: hit.rect.y + 1,
+            modifiers: KeyModifiers::NONE,
+        };
+        app.handle_ui_event(UiEvent::Input(Event::Mouse(mouse)));
+        assert_eq!(app.visual_mode, VisualMode::Lesson);
     }
 
     #[tokio::test]
