@@ -1,8 +1,8 @@
 [package]
 name = "studybug"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.94"
 description = "A four-stage tutoring harness: measure, plan, teach, practice."
 license = "GPL-3.0-only"
 
@@ -13,12 +13,13 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
 dirs = "6"
+pdf-extract = "0.12"
 pulldown-cmark = { version = "0.13", default-features = false }
 roxmltree = "0.21"
 ratatui = "0.30"
 ratatui-image = { version = "12", default-features = false, features = ["crossterm", "image-defaults"] }
 resvg = "0.51"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "tiff", "bmp"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -26,8 +27,12 @@ strsim = "0.11"
 tokio = { version = "1", features = ["full"] }
 toml = "0.9"
 unicode-width = "0.2"
+zip = { version = "2.6", default-features = false, features = ["deflate"] }
 meval = "0.2"
+office_oxide = "0.1"
 cpal = "0.18"
+ocrs = "0.14"
+rten = "0.28"
 tokio-tungstenite = "0.30"
 futures-util = "0.3"
 

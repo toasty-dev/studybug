@@ -181,13 +181,12 @@ pub fn ensure_server(config: &DictationConfig) -> Result<Option<Child>> {
     let command = config
         .serve_command
         .replace("{model}", &shell_quote(Path::new(&config.model)));
-    let mut child = Command::new("sh")
-        .args(["-c", &command])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+    let mut shell_command = shell(&command);
+    shell_command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = shell_command
         .spawn()
         .with_context(|| format!("starting the Phonon server: {command}"))?;
-    for _ in 0..200 {
+    for _ in 0..20 {
         if TcpStream::connect_timeout(
             &format!("127.0.0.1:{port}")
                 .parse()
@@ -205,8 +204,7 @@ pub fn ensure_server(config: &DictationConfig) -> Result<Option<Child>> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    let _ = child.kill();
-    bail!("timed out waiting for the Phonon server")
+    Ok(Some(child))
 }
 
 pub fn start_stream(
@@ -239,9 +237,28 @@ async fn run_stream(
     mut stop_rx: oneshot::Receiver<bool>,
     events: &(impl Fn(StreamEvent) + Send + Sync + 'static),
 ) -> Result<String, String> {
-    let (socket, _) = connect_async(&url)
-        .await
-        .map_err(|error| format!("connecting to the Phonon stream: {error}"))?;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
+    let socket = loop {
+        match connect_async(&url).await {
+            Ok((socket, _)) => break socket,
+            Err(_) if tokio::time::Instant::now() < deadline => {
+                let wait = tokio::time::sleep(Duration::from_millis(500));
+                tokio::select! {
+                    () = wait => {}
+                    signal = &mut stop_rx => {
+                        return if signal.unwrap_or(false) {
+                            Err("dictation stopped before the stream was ready".to_owned())
+                        } else {
+                            Ok(String::new())
+                        };
+                    }
+                }
+            }
+            Err(error) => {
+                return Err(format!("connecting to the Phonon stream: {error}"));
+            }
+        }
+    };
     let (mut writer, mut reader) = socket.split();
     writer
         .send(Message::Text(
@@ -387,14 +404,11 @@ pub fn transcribe(samples: &[f32], config: &DictationConfig) -> Result<String> {
         .command
         .replace("{audio}", &shell_quote(&path))
         .replace("{model}", &shell_quote(Path::new(&config.model)));
-    let result = Command::new("sh")
-        .args(["-c", &command])
-        .output()
-        .with_context(|| {
-            format!(
-                "starting the dictation engine; install Phonon or set [dictation].command (tried: {command})"
-            )
-        });
+    let result = shell(&command).output().with_context(|| {
+        format!(
+            "starting the dictation engine; set [dictation].command or check the bundled Phonon wrapper (tried: {command})"
+        )
+    });
     let _ = fs::remove_file(&path);
     let output = result?;
     if !output.status.success() {
@@ -415,6 +429,45 @@ pub fn transcribe(samples: &[f32], config: &DictationConfig) -> Result<String> {
     Ok(text)
 }
 
+fn add_tools_path(command: &mut Command) {
+    let Some(tools) = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(|parent| parent.join("tools")))
+        .filter(|path| path.is_dir())
+    else {
+        return;
+    };
+    let mut paths = vec![tools];
+    if let Some(current) = std::env::var_os("PATH") {
+        paths.extend(std::env::split_paths(&current));
+    }
+    if let Ok(path) = std::env::join_paths(paths) {
+        command.env("PATH", path);
+    }
+}
+
+#[cfg(windows)]
+fn shell(script: &str) -> Command {
+    let mut command = Command::new("cmd");
+    command.args(["/C", script]);
+    add_tools_path(&mut command);
+    command
+}
+
+#[cfg(not(windows))]
+fn shell(script: &str) -> Command {
+    let mut command = Command::new("sh");
+    command.args(["-c", script]);
+    add_tools_path(&mut command);
+    command
+}
+
+#[cfg(windows)]
+fn shell_quote(path: &Path) -> String {
+    format!("\"{}\"", path.display().to_string().replace('"', "\"\""))
+}
+
+#[cfg(not(windows))]
 fn shell_quote(path: &Path) -> String {
     format!("'{}'", path.display().to_string().replace('\'', "'\\''"))
 }
@@ -495,7 +548,7 @@ mod tests {
     #[test]
     fn runs_a_configured_transcription_command() {
         let config = DictationConfig {
-            command: "printf 'hello from phonon'".to_owned(),
+            command: "echo hello from phonon".to_owned(),
             ..DictationConfig::default()
         };
         let text = transcribe(&[0.0; 320], &config).unwrap();

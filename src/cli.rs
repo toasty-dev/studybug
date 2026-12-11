@@ -270,14 +270,7 @@ async fn doctor(live: bool) -> Result<()> {
             )
         }
     );
-    for (name, command) in [
-        ("pdftotext", "pdftotext"),
-        ("unzip", "unzip"),
-        ("libreoffice", "libreoffice"),
-        ("tesseract", "tesseract"),
-        ("phonon", "phonon"),
-        ("fermion", "fermion"),
-    ] {
+    for (name, command) in [("phonon", "phonon"), ("fermion", "fermion")] {
         let available = std::process::Command::new(command)
             .arg("--version")
             .stdout(std::process::Stdio::null())

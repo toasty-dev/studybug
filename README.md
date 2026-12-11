@@ -44,7 +44,7 @@ Download the latest Linux or Windows archive from the [Releases](https://github.
 
 ### Linux
 
-Requires Rust 1.89 or newer and ALSA development headers for microphone support.
+Requires Rust 1.94 or newer and ALSA development headers for microphone support.
 
 ```sh
 # Arch
@@ -72,7 +72,7 @@ sudo emerge --ask dev-lang/rust dev-util/pkgconf media-libs/alsa-lib
 nix-shell -p rustc cargo pkg-config alsa-lib
 ```
 
-Debian and Ubuntu package a Rust older than 1.89. Install [rustup](https://rustup.rs) there, or on any distribution whose Rust is older than 1.89.
+Debian and Ubuntu package a Rust older than 1.94. Install [rustup](https://rustup.rs) there, or on any distribution whose Rust is older than 1.94.
 
 Then:
 
@@ -83,7 +83,7 @@ cargo build --release
 ./target/release/studybug
 ```
 
-Optional import tools: `pdftotext` for PDF, `unzip` for Office/OpenDocument/EPUB, LibreOffice for legacy Office, and `tesseract` for image OCR.
+PDF, Office/OpenDocument, EPUB, legacy Office, and image OCR are built into StudyBug. No external import tools are required.
 
 ### Windows
 
@@ -154,11 +154,9 @@ The command name is highlighted, matching commands appear in the footer, and Tab
 
 Optional, local, and off by default.
 
-```sh
-pip install fermion-research
-```
+Enable it with `/dictation on` or the Settings toggle. Press Space in the goal or thinking box to start recording, and Space again to stop. While recording, keyboard input is ignored. Recognized text is inserted into the active box as it arrives; stopping replaces the live partial with the final transcript.
 
-Enable it with `/dictation on` or the Settings toggle. Put `fermion` on your PATH. Press Space in the goal or thinking box to start recording, and Space again to stop. While recording, keyboard input is ignored. Recognized text is inserted into the active box as it arrives; stopping replaces the live partial with the final transcript. Phonon starts a local server on port 8010 and downloads its model on first use.
+Release archives include a small `uv` bootstrap. The bundled `fermion` wrapper provisions Phonon and its model on first use, so there is no separate Python or package-manager step. Source builds need `uv` or `fermion` on PATH.
 
 ## What gets saved
 
@@ -191,6 +189,8 @@ The library test suite covers storage, imports, prompts, diagrams, the full teac
 ## Credits
 
 Inspired by [LearnHarness](https://learnharness.ai/). No LearnHarness code is used.
+
+OCR uses the [ocrs](https://github.com/robertknight/ocrs) models, trained on the HierText dataset by Google Research and licensed under CC BY-SA 4.0.
 
 ## License
 

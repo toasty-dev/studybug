@@ -57,11 +57,10 @@ api_key_env = "DEEPSEEK_API_KEY"
 # [mcp.env]
 # SEARCH_API_KEY = "${SEARCH_API_KEY}"
 
-# Optional space-toggle dictation. Install Phonon once with:
-#   pip install fermion-research
-# The first transcription downloads the selected model. The command template
-# receives {audio} and {model}; use a different local STT command here if you
-# prefer another engine.
+# Optional space-toggle dictation. Release archives ship a uv-backed fermion
+# wrapper that provisions Phonon and its model on first use. Source builds need
+# uv or fermion on PATH. The command template receives {audio} and {model}; use
+# a different local STT command here if you prefer another engine.
 [dictation]
 enabled = false
 model = "phonon-2"

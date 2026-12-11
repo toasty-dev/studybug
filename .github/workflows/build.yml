@@ -33,14 +33,30 @@ jobs:
       - name: Package Linux
         if: runner.os == 'Linux'
         run: |
-          mkdir -p dist
-          tar -czf "dist/${{ matrix.archive }}" -C target/release studybug
+          mkdir -p dist/tools
+          cp target/release/studybug dist/studybug
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          UV_BIN="$(command -v uv || true)"
+          if [ -z "$UV_BIN" ]; then UV_BIN="$HOME/.local/bin/uv"; fi
+          cp "$UV_BIN" dist/tools/uv
+          cat > dist/tools/fermion <<'EOF'
+          #!/bin/sh
+          exec "$(dirname "$0")/uv" run --with fermion-research fermion "$@"
+          EOF
+          chmod +x dist/tools/fermion
+          tar -czf "dist/${{ matrix.archive }}" -C dist studybug tools
       - name: Package Windows
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Compress-Archive -Path target/release/studybug.exe -DestinationPath "dist/${{ matrix.archive }}"
+          New-Item -ItemType Directory -Force dist/tools | Out-Null
+          Copy-Item target/release/studybug.exe dist/studybug.exe
+          powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+          $uv = (Get-Command uv -ErrorAction SilentlyContinue).Source
+          if (-not $uv) { $uv = "$env:USERPROFILE\.local\bin\uv.exe" }
+          Copy-Item $uv dist/tools/uv.exe
+          Set-Content dist/tools/fermion.bat '@"%~dp0uv.exe" run --with fermion-research fermion %*'
+          Compress-Archive -Path dist/studybug.exe,dist/tools -DestinationPath "dist/${{ matrix.archive }}"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.archive }}

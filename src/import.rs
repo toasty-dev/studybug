@@ -4,8 +4,9 @@ use anyhow::{Context, Result, bail};
 use roxmltree::Document;
 use serde_json::Value;
 use std::fs;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
 
 const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_TEXT_CHARS: usize = 800_000;
@@ -104,16 +105,8 @@ fn read_html(path: &Path) -> Result<String> {
 }
 
 fn read_pdf(path: &Path) -> Result<String> {
-    let output = Command::new("pdftotext")
-        .arg("-layout")
-        .arg(path)
-        .arg("-")
-        .output()
-        .context("running pdftotext (install poppler to import PDFs)")?;
-    if !output.status.success() {
-        bail!("pdftotext could not read this PDF");
-    }
-    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    let text = pdf_extract::extract_text(path)
+        .with_context(|| format!("reading the PDF {}", path.display()))?;
     if text.trim().is_empty() {
         bail!("the PDF has no extractable text (it may be scanned images)");
     }
@@ -342,114 +335,57 @@ fn notebook_source(source: Option<&Value>) -> String {
 }
 
 fn read_legacy(path: &Path, extension: &str) -> Result<String> {
-    let direct = match extension {
-        "doc" => try_tool("antiword", &[path]),
-        "ppt" => try_tool("catppt", &[path]),
-        "xls" => try_tool("xls2csv", &[path]),
-        _ => None,
-    };
-    if let Some(text) = direct {
-        return finish_text(&text, extension);
-    }
-    let directory = temp_directory()?;
-    let result = convert_office_to_pdf(path, &directory).and_then(|pdf| read_pdf(&pdf));
-    let _ = fs::remove_dir_all(&directory);
-    result.with_context(|| {
-        format!(
-            "legacy .{extension} files need antiword, catdoc, xls2csv, or LibreOffice installed"
-        )
-    })
-}
-
-fn try_tool(tool: &str, args: &[&Path]) -> Option<String> {
-    let output = Command::new(tool).args(args).output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&output.stdout).to_string();
+    let text = office_oxide::extract_text(path)
+        .with_context(|| format!("reading the legacy .{extension} file {}", path.display()))?;
     if text.trim().is_empty() {
-        None
-    } else {
-        Some(text)
+        bail!("the legacy .{extension} file has no readable text");
     }
-}
-
-fn convert_office_to_pdf(path: &Path, directory: &Path) -> Result<PathBuf> {
-    let output = Command::new("libreoffice")
-        .args(["--headless", "--convert-to", "pdf", "--outdir"])
-        .arg(directory)
-        .arg(path)
-        .output()
-        .context("running LibreOffice to convert the legacy file")?;
-    if !output.status.success() {
-        bail!("LibreOffice could not convert {}", path.display());
-    }
-    let stem = path
-        .file_stem()
-        .context("the file has no stem")?
-        .to_string_lossy();
-    let pdf = directory.join(format!("{stem}.pdf"));
-    if !pdf.exists() {
-        bail!("LibreOffice did not produce a PDF for {}", path.display());
-    }
-    Ok(pdf)
-}
-
-fn temp_directory() -> Result<PathBuf> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |value| value.as_nanos());
-    let directory =
-        std::env::temp_dir().join(format!("studybug-import-{}-{stamp}", std::process::id()));
-    fs::create_dir_all(&directory)?;
-    Ok(directory)
+    finish_text(&text, extension)
 }
 
 fn read_image(path: &Path) -> Result<String> {
-    let language = std::env::var("STUDYBUG_OCR_LANG").ok();
-    let output = Command::new("tesseract")
-        .arg(path)
-        .arg("stdout")
-        .args(language.iter().flat_map(|value| ["-l", value]))
-        .output()
-        .context("running tesseract (install tesseract-ocr to import images)")?;
-    if !output.status.success() {
-        bail!("tesseract could not read the image");
-    }
-    finish_text(
-        &String::from_utf8_lossy(&output.stdout),
-        &format!("image {}", path.display()),
-    )
+    let detection =
+        rten::Model::load_static_slice(include_bytes!("../assets/ocr/text-detection.onnx"))
+            .context("loading the bundled OCR detection model")?;
+    let recognition =
+        rten::Model::load_static_slice(include_bytes!("../assets/ocr/text-recognition.onnx"))
+            .context("loading the bundled OCR recognition model")?;
+    let engine = ocrs::OcrEngine::new(ocrs::OcrEngineParams {
+        detection_model: Some(detection),
+        recognition_model: Some(recognition),
+        ..ocrs::OcrEngineParams::default()
+    })
+    .context("starting the bundled OCR engine")?;
+    let image = image::open(path)
+        .with_context(|| format!("opening the image {}", path.display()))?
+        .into_rgb8();
+    let source = ocrs::ImageSource::from_bytes(image.as_raw(), image.dimensions())
+        .context("preparing the image for OCR")?;
+    let input = engine
+        .prepare_input(source)
+        .context("preparing the OCR input")?;
+    let text = engine.get_text(&input).context("recognizing the image")?;
+    finish_text(&text, &format!("image {}", path.display()))
 }
 
 fn unzip_entries(path: &Path) -> Result<Vec<String>> {
-    let output = Command::new("unzip")
-        .args(["-Z1"])
-        .arg(path)
-        .output()
-        .context("running unzip (install unzip to import Office/OpenDocument/EPUB files)")?;
-    if !output.status.success() {
-        bail!("unzip could not list {}", path.display());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::trim)
-        .filter(|entry| !entry.is_empty())
-        .map(str::to_owned)
-        .collect())
+    let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let archive = zip::ZipArchive::new(file)
+        .with_context(|| format!("reading the archive {}", path.display()))?;
+    Ok(archive.file_names().map(str::to_owned).collect())
 }
 
 fn unzip_entry_text(path: &Path, entry: &str) -> Result<String> {
-    let output = Command::new("unzip")
-        .args(["-p"])
-        .arg(path)
-        .arg(entry)
-        .output()
-        .context("running unzip to read the document")?;
-    if !output.status.success() {
-        bail!("could not read {entry} from {}", path.display());
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .with_context(|| format!("reading the archive {}", path.display()))?;
+    let mut file = archive
+        .by_name(entry)
+        .with_context(|| format!("could not find {entry} in {}", path.display()))?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)
+        .with_context(|| format!("reading {entry} from {}", path.display()))?;
+    Ok(text)
 }
 
 fn numbered_entries<'a>(entries: &'a [String], prefix: &str, suffix: &str) -> Vec<(u32, &'a str)> {
@@ -735,7 +671,8 @@ fn finish_text(text: &str, description: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Stdio;
+    use std::path::PathBuf;
+    use std::process::{Command, Stdio};
 
     #[test]
     fn reads_markdown_and_text() {
