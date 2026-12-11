@@ -105,12 +105,80 @@ fn read_html(path: &Path) -> Result<String> {
 }
 
 fn read_pdf(path: &Path) -> Result<String> {
-    let text = pdf_extract::extract_text(path)
-        .with_context(|| format!("reading the PDF {}", path.display()))?;
-    if text.trim().is_empty() {
-        bail!("the PDF has no extractable text (it may be scanned images)");
+    let text = pdf_extract::extract_text(path).ok();
+    if let Some(text) = text.filter(|text| !text.trim().is_empty()) {
+        return finish_text(&text, "PDF");
     }
-    finish_text(&text, "PDF")
+    read_pdf_with_ocr(path).with_context(|| {
+        format!(
+            "the PDF {} has no text layer, and OCR could not recover it",
+            path.display()
+        )
+    })
+}
+
+fn read_pdf_with_ocr(path: &Path) -> Result<String> {
+    const MAX_OCR_PAGES: usize = 50;
+    let data = fs::read(path).with_context(|| format!("reading the PDF {}", path.display()))?;
+    let pdf = pdf_render::pdf_syntax::Pdf::new(data)
+        .map_err(|error| anyhow::anyhow!("opening the PDF {}: {error:?}", path.display()))?;
+    let pages = pdf.pages();
+    if pages.is_empty() {
+        bail!("the PDF has no pages");
+    }
+    let engine = ocr_engine()?;
+    let mut out = String::new();
+    let mut skipped = 0_usize;
+    for (index, page) in pages.iter().enumerate() {
+        if index >= MAX_OCR_PAGES {
+            out.push_format(format_args!(
+                "\n\n_OCR stopped after {MAX_OCR_PAGES} pages._\n"
+            ));
+            break;
+        }
+        let (page_width, page_height) = page.render_dimensions();
+        let scale = (2200.0_f32 / page_width.max(page_height)).clamp(0.8, 2.0);
+        let pixmap = pdf_render::render(
+            page,
+            &pdf_render::pdf_interpret::InterpreterSettings::default(),
+            &pdf_render::RenderSettings {
+                x_scale: scale,
+                y_scale: scale,
+                ..pdf_render::RenderSettings::default()
+            },
+        );
+        let width = u32::from(pixmap.width());
+        let height = u32::from(pixmap.height());
+        let mut rgb = Vec::with_capacity((width * height * 3) as usize);
+        for pixel in pixmap.data_as_u8_slice().as_chunks::<4>().0 {
+            let alpha = u16::from(pixel[3]);
+            let over_white = |channel: u8| (u16::from(channel) + (255 - alpha)).min(255) as u8;
+            rgb.push(over_white(pixel[0]));
+            rgb.push(over_white(pixel[1]));
+            rgb.push(over_white(pixel[2]));
+        }
+        let image = image::RgbImage::from_raw(width, height, rgb)
+            .context("preparing the PDF page for OCR")?;
+        match ocr_rgb(&engine, &image) {
+            Ok(text) if !text.trim().is_empty() => {
+                if !out.is_empty() {
+                    out.push_str("\n\n");
+                }
+                out.push_format(format_args!("## Page {}\n\n{}\n", index + 1, text.trim()));
+            }
+            Ok(_) => {}
+            Err(_) => skipped += 1,
+        }
+    }
+    if skipped > 0 {
+        out.push_format(format_args!(
+            "\n\n_OCR skipped {skipped} page(s) that could not be read._\n"
+        ));
+    }
+    if out.trim().is_empty() {
+        bail!("the PDF has no extractable text and OCR found nothing");
+    }
+    finish_text(&out, "PDF OCR")
 }
 
 fn read_docx(path: &Path) -> Result<String> {
@@ -343,28 +411,36 @@ fn read_legacy(path: &Path, extension: &str) -> Result<String> {
     finish_text(&text, extension)
 }
 
-fn read_image(path: &Path) -> Result<String> {
+fn ocr_engine() -> Result<ocrs::OcrEngine> {
     let detection =
         rten::Model::load_static_slice(include_bytes!("../assets/ocr/text-detection.onnx"))
             .context("loading the bundled OCR detection model")?;
     let recognition =
         rten::Model::load_static_slice(include_bytes!("../assets/ocr/text-recognition.onnx"))
             .context("loading the bundled OCR recognition model")?;
-    let engine = ocrs::OcrEngine::new(ocrs::OcrEngineParams {
+    ocrs::OcrEngine::new(ocrs::OcrEngineParams {
         detection_model: Some(detection),
         recognition_model: Some(recognition),
         ..ocrs::OcrEngineParams::default()
     })
-    .context("starting the bundled OCR engine")?;
-    let image = image::open(path)
-        .with_context(|| format!("opening the image {}", path.display()))?
-        .into_rgb8();
+    .context("starting the bundled OCR engine")
+}
+
+fn ocr_rgb(engine: &ocrs::OcrEngine, image: &image::RgbImage) -> Result<String> {
     let source = ocrs::ImageSource::from_bytes(image.as_raw(), image.dimensions())
         .context("preparing the image for OCR")?;
     let input = engine
         .prepare_input(source)
         .context("preparing the OCR input")?;
-    let text = engine.get_text(&input).context("recognizing the image")?;
+    engine.get_text(&input).context("recognizing the image")
+}
+
+fn read_image(path: &Path) -> Result<String> {
+    let engine = ocr_engine()?;
+    let image = image::open(path)
+        .with_context(|| format!("opening the image {}", path.display()))?
+        .into_rgb8();
+    let text = ocr_rgb(&engine, &image)?;
     finish_text(&text, &format!("image {}", path.display()))
 }
 

@@ -1,6 +1,6 @@
 [package]
 name = "studybug"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2024"
 rust-version = "1.94"
 description = "A four-stage tutoring harness: measure, plan, teach, practice."
@@ -14,6 +14,7 @@ clap = { version = "4", features = ["derive"] }
 crossterm = "0.29"
 dirs = "6"
 pdf-extract = "0.12"
+pdf-render = "2"
 pulldown-cmark = { version = "0.13", default-features = false }
 roxmltree = "0.21"
 ratatui = "0.30"

@@ -83,7 +83,7 @@ cargo build --release
 ./target/release/studybug
 ```
 
-PDF, Office/OpenDocument, EPUB, legacy Office, and image OCR are built into StudyBug. No external import tools are required.
+PDF, Office/OpenDocument, EPUB, legacy Office, and image OCR are built into StudyBug. Image-only PDFs are OCR'd automatically. No external import tools are required.
 
 ### Windows
 
