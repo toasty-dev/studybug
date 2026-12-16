@@ -16,6 +16,7 @@ use tokio::sync::mpsc;
 #[derive(Clone, Debug)]
 pub struct SessionView {
     pub revision: u64,
+    pub lab: Option<(usize, crate::model::Lab)>,
     pub phase: Phase,
     pub title: String,
     pub subject: String,
@@ -470,8 +471,14 @@ impl SessionController {
             }
         };
         let progress = done_steps as f32 / total_steps.max(1) as f32;
-        self.send_view(self.shell(label, body, question, progress))
-            .await;
+        let mut view = self.shell(label, body, question, progress);
+        if subphase == Subphase::Explain
+            && let Some(lab) = step.lab
+        {
+            view.body = format!("## {} lab\n{}\n\n{}", lab.language, lab.task, view.body);
+            view.lab = Some((step_index, lab));
+        }
+        self.send_view(view).await;
         Ok(())
     }
 
@@ -1259,6 +1266,7 @@ impl SessionController {
     ) -> SessionView {
         SessionView {
             revision: 0,
+            lab: None,
             phase: self.lesson.phase,
             title: self.lesson.title.clone(),
             subject: self.lesson.subject_title.clone(),
@@ -1573,6 +1581,12 @@ mod tests {
                 summary: "Build from the invariant.".to_owned(),
                 starting_point: "One gap.".to_owned(),
                 steps: vec![PlanStep {
+                    lab: Some(crate::model::Lab {
+                        language: "python".into(),
+                        task: "Print the invariant".into(),
+                        starter: "print(1)".into(),
+                        expected: "1".into(),
+                    }),
                     concept: "foundations".to_owned(),
                     depends_on: Vec::new(),
                     objective: "Use the invariant.".to_owned(),
@@ -1738,11 +1752,14 @@ mod tests {
             .unwrap();
         let view = next_view(&mut events_rx).await;
         assert!(view.label.contains("Explanation"));
+        assert!(view.body.contains("Print the invariant"));
+        assert!(view.lab.is_some());
         assert!(view.question.is_none());
 
         commands.send(Command::Continue).await.unwrap();
         let view = next_view(&mut events_rx).await;
         assert!(view.label.contains("Check"));
+        assert!(view.lab.is_none());
         assert!(view.question.is_some());
 
         commands

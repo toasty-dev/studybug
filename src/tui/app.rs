@@ -2,6 +2,7 @@ use crate::agents::{LlmTutor, SubjectRequest, Tutor};
 use crate::config::{Config, Paths, ProviderConfig, ResolvedProvider, Secrets};
 use crate::graph::{self, SubjectGraph};
 use crate::import::read_lesson_file;
+use crate::lab::{Environment, Operation};
 use crate::llm::LlmClient;
 use crate::model::{AnswerStats, LessonState, LessonSummary, Phase, QuestionRecord, SubjectChoice};
 use crate::session::{Command, SessionEvent, SessionView, spawn_session};
@@ -78,15 +79,15 @@ pub(super) enum SettingsField {
 
 impl SettingsField {
     pub(super) const ALL: [SettingsField; 11] = [
-        SettingsField::Workspace,
         SettingsField::Provider,
-        SettingsField::Kind,
-        SettingsField::BaseUrl,
         SettingsField::Model,
+        SettingsField::ApiKey,
         SettingsField::Effort,
+        SettingsField::BaseUrl,
+        SettingsField::Kind,
         SettingsField::KeyEnv,
         SettingsField::KeyFile,
-        SettingsField::ApiKey,
+        SettingsField::Workspace,
         SettingsField::Dictation,
         SettingsField::Mcp,
     ];
@@ -111,6 +112,9 @@ pub(super) enum Action {
     Tab(Tab),
     Focus(Focus),
     Option(usize),
+    Docker(Operation),
+    OpenDocker,
+    RunLab,
     Submit,
     Continue,
     Hint,
@@ -177,16 +181,21 @@ pub(super) struct DiagramPreview {
     pub svg: String,
     pub alt: String,
     pub zoom: f32,
+    pub rows: Vec<String>,
+    pub selected: usize,
+    pub table: bool,
 }
 
 #[derive(Clone, Debug)]
 pub(super) enum DeleteTarget {
+    Docker(Environment),
     Lesson { title: String, path: PathBuf },
     Subject { slug: String, title: String },
 }
 
 #[derive(Clone, Debug)]
 pub(super) enum TreeRow {
+    Docker(Environment),
     Subject {
         slug: String,
         title: String,
@@ -290,6 +299,13 @@ impl SettingsForm {
         if provider_name.is_empty() {
             bail!("the provider name cannot be empty");
         }
+        if provider_name != old.provider
+            && ["STUDYBUG_API_KEY", "STUDYBUG_BASE_URL"]
+                .iter()
+                .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()))
+        {
+            bail!("Unset STUDYBUG_API_KEY and STUDYBUG_BASE_URL before switching providers");
+        }
         let workspace = self.workspace.text().trim().to_owned();
         if workspace.is_empty() {
             bail!("the workspace cannot be empty");
@@ -322,6 +338,25 @@ impl SettingsForm {
             },
             headers,
         };
+        if !provider.is_configured() {
+            bail!("Enter the provider endpoint and model ID");
+        }
+        let url = reqwest::Url::parse(&provider.base_url).context("Invalid provider endpoint")?;
+        if !matches!(url.scheme(), "http" | "https")
+            || url.host().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            bail!("Use an HTTP(S) endpoint without credentials, query or fragment");
+        }
+        if let Some(previous) = old.providers.get(&provider_name)
+            && let Ok(old_url) = reqwest::Url::parse(&previous.base_url)
+            && old_url.origin() != url.origin()
+        {
+            bail!("Use a new provider name for a different server to keep credentials separate");
+        }
         let mut config = old.clone();
         config.workspace = expand_tilde(&workspace);
         config.provider.clone_from(&provider_name);
@@ -346,6 +381,9 @@ impl SettingsForm {
 #[derive(Debug)]
 pub(super) enum UiEvent {
     Input(ratatui::crossterm::event::Event),
+    Docker(Environment, String),
+    LabStopped(Environment, String),
+    LabOutput(u64, String),
     Session(SessionEvent),
     SubjectChosen(std::result::Result<SubjectChoice, String>),
     TestResult(std::result::Result<String, String>),
@@ -393,6 +431,13 @@ pub(super) struct App {
     pub session_error: Option<String>,
     pub selected_option: Option<usize>,
     pub confidence: u8,
+    pub docker_pending: BTreeSet<String>,
+    pub docker_status: std::collections::BTreeMap<String, String>,
+    pub lab_output: String,
+    pub lab_scroll: u16,
+    lab_run: u64,
+    pub lab_running: bool,
+    pub lab_load_failed: bool,
     pub thinking: TextInput,
     pub hint_text: Option<String>,
     pub hint_remaining: usize,
@@ -448,6 +493,7 @@ pub(super) struct App {
     pub settings: SettingsForm,
     pub settings_status: String,
     pub settings_ok: bool,
+    pub provider_rows: usize,
     pub settings_scroll: usize,
     pub settings_total_height: usize,
     pub reasoning_preview: String,
@@ -481,7 +527,16 @@ impl App {
         let store = Store::new(&config.workspace)?;
         let tutor_result = build_tutor(&config, &secrets);
         let (tutor, settings_status, settings_ok) = match tutor_result {
-            Ok(tutor) => (Some(tutor), String::new(), true),
+            Ok(tutor) => (
+                Some(tutor),
+                format!("Active provider · {}", config.provider),
+                true,
+            ),
+            Err(_) if config.providers.is_empty() => (
+                None,
+                "Choose a provider or configure a custom endpoint.".to_owned(),
+                true,
+            ),
             Err(error) => (None, format!("{error:#}"), false),
         };
         let settings = SettingsForm::from_config(&config);
@@ -526,6 +581,13 @@ impl App {
             session_error: None,
             selected_option: None,
             confidence: 50,
+            docker_pending: BTreeSet::new(),
+            docker_status: std::collections::BTreeMap::new(),
+            lab_output: String::new(),
+            lab_scroll: 0,
+            lab_run: 0,
+            lab_running: false,
+            lab_load_failed: false,
             thinking: TextInput::multiline("How did you get there? (optional)"),
             hint_text: None,
             hint_remaining: 0,
@@ -581,6 +643,7 @@ impl App {
             settings,
             settings_status,
             settings_ok,
+            provider_rows: 0,
             settings_scroll: 0,
             settings_total_height: 0,
             reasoning_preview: String::new(),
@@ -621,6 +684,25 @@ impl App {
                 self.handle_paste(&text);
             }
             UiEvent::Input(_) => {}
+            UiEvent::LabStopped(env, status) => {
+                if !self.docker_pending.contains(&env.name) {
+                    self.docker_status.insert(env.name, status);
+                }
+            }
+            UiEvent::Docker(env, status) => {
+                self.docker_pending.remove(&env.name);
+                if status.starts_with("Error:") {
+                    self.toast(format!("Docker · {} · {status}", env.language));
+                }
+                self.docker_status.insert(env.name, status);
+            }
+            UiEvent::LabOutput(run, result) => {
+                if run == self.lab_run {
+                    self.lab_running = false;
+                    self.lab_output = result;
+                    self.lab_scroll = 0;
+                }
+            }
             UiEvent::Session(event) => self.handle_session_event(event),
             UiEvent::SubjectChosen(result) => {
                 self.busy = false;
@@ -877,6 +959,39 @@ impl App {
                 self.hint_remaining = 0;
                 self.body_scroll = 0;
                 self.focus = Focus::None;
+                self.lab_run = self.lab_run.wrapping_add(1);
+                self.lab_running = false;
+                self.lab_load_failed = false;
+                self.thinking.code = self.lab_path().is_some();
+                if let Some(path) = self.lab_path()
+                    && let Some((_, lab)) = self.view.as_ref().and_then(|v| v.lab.as_ref())
+                {
+                    self.lab_output = if lab.expected.is_empty() {
+                        "Ready".to_owned()
+                    } else {
+                        format!("Target: {}", lab.expected)
+                    };
+                    self.lab_scroll = 0;
+                    match std::fs::read_to_string(&path) {
+                        Ok(source) => self.thinking.set_text(&source),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                            self.thinking.set_text(&lab.starter);
+                        }
+                        Err(e) => {
+                            self.lab_load_failed = true;
+                            self.lab_output = format!("Cannot load draft: {e}");
+                        }
+                    }
+                    if self.session_tx.is_some() {
+                        let env = Environment::new(
+                            path.parent().unwrap_or(Path::new(".")),
+                            &lab.language,
+                        );
+                        self.manage_docker(env, Operation::Start);
+                        self.refresh_library().ok();
+                    }
+                    self.focus = Focus::Thinking;
+                }
                 if done {
                     self.refresh_library().ok();
                     self.refresh_review().ok();
@@ -900,12 +1015,92 @@ impl App {
         }
     }
 
+    fn lab_path(&self) -> Option<PathBuf> {
+        let view = self.view.as_ref()?;
+        let (index, _) = view.lab.as_ref()?;
+        Some(view.lesson_path.join(format!("lab-{}.txt", index + 1)))
+    }
+
+    fn save_lab(&mut self) -> bool {
+        let Some(path) = self.lab_path() else {
+            return true;
+        };
+        if self.lab_load_failed {
+            return true;
+        }
+        if let Err(e) = crate::fsutil::atomic_write(&path, self.thinking.text().as_bytes()) {
+            self.toast(format!("Could not save code: {e}"));
+            return false;
+        }
+        true
+    }
+
+    fn manage_docker(&mut self, env: Environment, op: Operation) {
+        if !self.docker_pending.insert(env.name.clone()) {
+            return;
+        }
+        self.docker_status.insert(
+            env.name.clone(),
+            match op {
+                Operation::Pull => "Downloading image...",
+                Operation::Status => "Checking...",
+                Operation::Start => "Starting...",
+                Operation::Stop => "Stopping...",
+                Operation::Delete => "Deleting...",
+            }
+            .into(),
+        );
+        let ui = self.ui_tx.clone();
+        tokio::spawn(async move {
+            let status = env
+                .manage(op)
+                .await
+                .unwrap_or_else(|e| format!("Error: {e:#}"));
+            let _ = ui.send(UiEvent::Docker(env, status)).await;
+        });
+    }
+
+    fn run_lab(&mut self) {
+        if self.busy || self.lab_running || self.lab_load_failed || !self.save_lab() {
+            return;
+        }
+        let Some(view) = &self.view else {
+            return;
+        };
+        let Some((_, lab)) = view.lab.clone() else {
+            return;
+        };
+        let env = Environment::new(&view.lesson_path, &lab.language);
+        if self.docker_pending.contains(&env.name) {
+            self.toast("Docker is busy. Wait for setup to finish.");
+            return;
+        }
+        let source = self.thinking.text();
+        self.lab_running = true;
+        self.lab_scroll = 0;
+        "Running in Docker...".clone_into(&mut self.lab_output);
+        let ui = self.ui_tx.clone();
+        let run = self.lab_run;
+        tokio::spawn(async move {
+            let result = env
+                .run(&source, &lab.expected)
+                .await
+                .unwrap_or_else(|e| format!("{e:#}"));
+            let _ = ui.send(UiEvent::LabOutput(run, result)).await;
+            let status = env
+                .manage(Operation::Status)
+                .await
+                .unwrap_or_else(|e| format!("Error: {e:#}"));
+            let _ = ui.send(UiEvent::LabStopped(env, status)).await;
+        });
+    }
+
     fn handle_key(&mut self, key: KeyEvent) {
         if key.kind != KeyEventKind::Press {
             return;
         }
         if key.code == KeyCode::Char('q') && key.modifiers.contains(KeyModifiers::CONTROL) {
-            self.quit = true;
+            self.quit = self.save_lab();
             return;
         }
         if self.picker.is_some() {
@@ -928,9 +1123,18 @@ impl App {
             }
             return;
         }
-        if self.diagram_preview.is_some() {
-            if matches!(key.code, KeyCode::Esc | KeyCode::Enter) {
-                self.diagram_preview = None;
+        if let Some(preview) = self.diagram_preview.as_mut() {
+            match key.code {
+                KeyCode::Esc | KeyCode::Enter => self.diagram_preview = None,
+                KeyCode::Left | KeyCode::Up => {
+                    preview.selected = preview.selected.saturating_sub(1);
+                }
+                KeyCode::Right | KeyCode::Down => {
+                    preview.selected =
+                        (preview.selected + 1).min(preview.rows.len().saturating_sub(1));
+                }
+                KeyCode::Char('t') if self.image_picker.is_some() => preview.table = !preview.table,
+                _ => {}
             }
             return;
         }
@@ -968,6 +1172,48 @@ impl App {
             }
             return;
         }
+        if self.tab == Tab::Study && self.thinking.code && self.view.is_some() {
+            if self.lab_load_failed && self.focus == Focus::Thinking && key.code != KeyCode::Esc {
+                return;
+            }
+            match key.code {
+                KeyCode::F(5) => {
+                    self.run_lab();
+                    return;
+                }
+                KeyCode::Char('s') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    if self.save_lab() && !self.lab_load_failed {
+                        self.toast("Code saved.");
+                    }
+                    return;
+                }
+                KeyCode::PageDown => {
+                    if self.focus == Focus::Thinking {
+                        self.lab_scroll = self.lab_scroll.saturating_add(2);
+                    } else {
+                        self.body_scroll = self.body_scroll.saturating_add(4);
+                    }
+                    return;
+                }
+                KeyCode::PageUp => {
+                    if self.focus == Focus::Thinking {
+                        self.lab_scroll = self.lab_scroll.saturating_sub(2);
+                    } else {
+                        self.body_scroll = self.body_scroll.saturating_sub(4);
+                    }
+                    return;
+                }
+                KeyCode::Tab if self.focus == Focus::Thinking => {
+                    self.thinking.insert_str("    ");
+                    return;
+                }
+                KeyCode::Enter if self.focus == Focus::Thinking => {
+                    self.thinking.new_code_line();
+                    return;
+                }
+                _ => {}
+            }
+        }
         if key.code == KeyCode::Tab {
             if self.focus == Focus::Goal && self.goal.text().trim_start().starts_with('/') {
                 self.complete_slash_command();
@@ -996,6 +1242,7 @@ impl App {
             return;
         }
         if key.code == KeyCode::Char(' ')
+            && !self.thinking.code
             && self.config.dictation.enabled
             && self.handle_dictation_space()
         {
@@ -1013,6 +1260,21 @@ impl App {
             }
             Focus::Thinking => {
                 self.thinking.handle_key(key);
+                return;
+            }
+            Focus::Setting(SettingsField::Provider)
+                if matches!(key.code, KeyCode::Up | KeyCode::Down) =>
+            {
+                let names = self.provider_names();
+                let current = self.settings.provider.text();
+                let index = names.iter().position(|n| n == &current).map_or(0, |i| {
+                    if key.code == KeyCode::Up {
+                        (i + names.len() - 1) % names.len()
+                    } else {
+                        (i + 1) % names.len()
+                    }
+                });
+                self.handle_action(Action::LoadProvider(names[index].clone()));
                 return;
             }
             Focus::Setting(SettingsField::Effort) => {
@@ -1114,11 +1376,17 @@ impl App {
             }
             Tab::Library => match key.code {
                 KeyCode::Delete => self.handle_action(Action::DeleteSelected),
+                KeyCode::Char('s') => self.handle_action(Action::Docker(Operation::Start)),
+                KeyCode::Char('x') => self.handle_action(Action::Docker(Operation::Stop)),
+                KeyCode::Char('r') => self.handle_action(Action::Docker(Operation::Status)),
                 KeyCode::Up => self.move_library(-1),
                 KeyCode::Down => self.move_library(1),
                 KeyCode::Enter => {
                     if let Some(row) = self.tree_rows.get(self.library_selected) {
                         match row {
+                            TreeRow::Docker(_) => {
+                                self.handle_action(Action::Docker(Operation::Status));
+                            }
                             TreeRow::Lesson { .. } => self.handle_action(Action::ResumeLibrary),
                             TreeRow::Subject { .. } => self.handle_action(Action::StudyLibrary),
                         }
@@ -1160,6 +1428,7 @@ impl App {
         }
         match self.focus {
             Focus::Goal => self.goal.insert_str(text),
+            Focus::Thinking if self.lab_load_failed => {}
             Focus::Thinking => self.thinking.insert_str(text),
             Focus::Setting(field) => {
                 if let Some(input) = self.settings.field_mut(field) {
@@ -1244,14 +1513,17 @@ impl App {
             && self
                 .view
                 .as_ref()
-                .is_some_and(|view| view.question.is_some())
+                .is_some_and(|view| view.question.is_some() || view.lab.is_some())
             && self.thinking.contains(point)
         {
             return Some(Focus::Thinking);
         }
         if self.tab == Tab::Settings {
             for field in SettingsField::ALL {
-                if self
+                if self.hitboxes.iter().any(|h| {
+                    matches!(h.action, Action::Focus(Focus::Setting(f)) if f == field)
+                        && contains(h.rect, point)
+                }) && self
                     .settings
                     .field(field)
                     .is_some_and(|input| input.contains(point))
@@ -1279,6 +1551,18 @@ impl App {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
         ) {
             if let Some(preview) = self.diagram_preview.as_mut() {
+                if preview.table && !preview.rows.is_empty() {
+                    preview.selected = move_index(
+                        preview.selected,
+                        preview.rows.len(),
+                        if matches!(mouse.kind, MouseEventKind::ScrollUp) {
+                            -1
+                        } else {
+                            1
+                        },
+                    );
+                    return;
+                }
                 if matches!(mouse.kind, MouseEventKind::ScrollUp) {
                     preview.zoom = (preview.zoom * 1.15).min(4.0);
                 } else {
@@ -1511,6 +1795,7 @@ impl App {
                 match tab {
                     Tab::Library => {
                         self.refresh_library().ok();
+                        self.load_library_preview(self.library_selected).ok();
                     }
                     Tab::Review => {
                         self.refresh_review().ok();
@@ -1536,6 +1821,38 @@ impl App {
                     self.selected_option = Some(index);
                 }
             }
+            Action::Docker(op) => {
+                if let Some(TreeRow::Docker(env)) =
+                    self.tree_rows.get(self.library_selected).cloned()
+                {
+                    if op == Operation::Delete {
+                        self.confirm_delete = Some(DeleteTarget::Docker(env));
+                    } else {
+                        self.manage_docker(env, op);
+                    }
+                }
+            }
+            Action::OpenDocker => {
+                if let Some(view) = &self.view
+                    && let Some((_, lab)) = &view.lab
+                {
+                    let env = Environment::new(&view.lesson_path, &lab.language);
+                    if let Ok(lesson) = self.store.load_lesson_at(&view.lesson_path) {
+                        self.expanded.insert(lesson.subject_slug);
+                    }
+                    self.refresh_library().ok();
+                    if let Some(index) = self
+                        .tree_rows
+                        .iter()
+                        .position(|r| matches!(r,TreeRow::Docker(e) if e==&env))
+                    {
+                        self.select_study_tree_row(index);
+                    } else {
+                        self.toast("Lab not found in the library.");
+                    }
+                }
+            }
+            Action::RunLab => self.run_lab(),
             Action::Submit => {
                 if let (Some(view), Some(chosen)) = (&self.view, self.selected_option)
                     && view.question.is_some()
@@ -1551,7 +1868,10 @@ impl App {
                 }
             }
             Action::Continue => {
-                if !self.busy && self.view.as_ref().is_some_and(|view| !view.done) {
+                if !self.busy
+                    && self.view.as_ref().is_some_and(|view| !view.done)
+                    && self.save_lab()
+                {
                     self.send_command(Command::Continue, "Continuing...");
                 }
             }
@@ -1564,6 +1884,9 @@ impl App {
                 self.confirm_finish = true;
             }
             Action::ConfirmFinish => {
+                if !self.save_lab() {
+                    return;
+                }
                 self.confirm_finish = false;
                 self.send_command(Command::Finish, "Wrapping up...");
             }
@@ -1605,6 +1928,7 @@ impl App {
             }
             Action::NewLesson => {
                 self.session_tx = None;
+                self.thinking.code = false;
                 self.view = None;
                 self.busy = false;
                 self.session_error = None;
@@ -1664,7 +1988,13 @@ impl App {
                 self.map_pan = (0.0, 0.0);
             }
             Action::LoadProvider(name) => {
-                if let Some(provider) = self.config.providers.get(&name).cloned() {
+                if let Some(provider) = self
+                    .config
+                    .providers
+                    .get(&name)
+                    .cloned()
+                    .or_else(|| crate::config::preset(&name))
+                {
                     self.settings.provider.set_text(&name);
                     self.settings.kind.set_text(match provider.kind {
                         crate::config::ApiKind::Openai => "openai",
@@ -1680,7 +2010,12 @@ impl App {
                     self.settings.key_file.set_text(&provider.api_key_file);
                     self.settings.api_key.clear();
                     self.settings_ok = true;
-                    self.settings_status = format!("Loaded provider {name}.");
+                    self.settings_status = if provider.model.is_empty() {
+                        format!("{name} · Enter a model ID and verify the endpoint before saving.")
+                    } else {
+                        format!("{name} · {} · Unsaved", provider.base_url)
+                    };
+                    self.focus = Focus::Setting(SettingsField::Provider);
                 }
             }
             Action::StudyTreeRow(index) => self.select_study_tree_row(index),
@@ -1701,6 +2036,7 @@ impl App {
             Action::StudyLibrary => {
                 if let Some(row) = self.tree_rows.get(self.library_selected) {
                     let title = match row {
+                        TreeRow::Docker(_) => None,
                         TreeRow::Subject { title, .. } => Some(title.clone()),
                         TreeRow::Lesson { summary } => Some(summary.subject_title.clone()),
                     };
@@ -2119,6 +2455,7 @@ impl App {
                 self.session_events_tx.clone(),
             );
             self.session_tx = Some(session);
+            self.thinking.code = false;
             self.view = None;
             self.busy = true;
             "Preparing your diagnostic...".clone_into(&mut self.busy_status);
@@ -2144,7 +2481,7 @@ impl App {
     }
 
     fn resume_lesson(&mut self, path: &Path) {
-        if self.busy {
+        if self.busy || !self.save_lab() {
             return;
         }
         let Some(tutor) = self.tutor.clone() else {
@@ -2164,6 +2501,7 @@ impl App {
                     self.session_events_tx.clone(),
                 );
                 self.session_tx = Some(session);
+                self.thinking.code = false;
                 self.view = None;
                 self.busy = true;
                 "Restoring the session...".clone_into(&mut self.busy_status);
@@ -2256,14 +2594,17 @@ impl App {
             svg,
             alt: question.visual_alt().to_owned(),
             zoom: 1.0,
+            rows: question
+                .visual
+                .as_ref()
+                .map(crate::visuals::inspection_rows)
+                .unwrap_or_default(),
+            selected: 0,
+            table: self.image_picker.is_none(),
         });
     }
 
     fn request_delete_selected(&mut self) {
-        if self.session_tx.is_some() {
-            self.toast("Finish or end the current session before deleting.");
-            return;
-        }
         let index = if self.tab == Tab::Library {
             self.library_selected
         } else {
@@ -2272,7 +2613,12 @@ impl App {
         let Some(row) = self.tree_rows.get(index).cloned() else {
             return;
         };
+        if self.session_tx.is_some() && !matches!(row, TreeRow::Docker(_)) {
+            self.toast("Finish or end the current session before deleting.");
+            return;
+        }
         self.confirm_delete = Some(match row {
+            TreeRow::Docker(env) => DeleteTarget::Docker(env),
             TreeRow::Subject { slug, title, .. } => DeleteTarget::Subject { slug, title },
             TreeRow::Lesson { summary } => DeleteTarget::Lesson {
                 title: summary.title,
@@ -2285,12 +2631,44 @@ impl App {
         let Some(target) = self.confirm_delete.take() else {
             return;
         };
+        if let DeleteTarget::Docker(env) = target {
+            self.manage_docker(env, Operation::Delete);
+            return;
+        }
+        let Ok(lessons) = self.store.list_lessons() else {
+            self.toast("Cannot check lesson containers before deletion.");
+            return;
+        };
+        let mut containers = Vec::new();
+        for lesson in lessons {
+            let removed = match &target {
+                DeleteTarget::Lesson { path, .. } => *path == lesson.path,
+                DeleteTarget::Subject { slug, .. } => *slug == lesson.subject_slug,
+                DeleteTarget::Docker(_) => false,
+            };
+            if removed {
+                for language in lesson.lab_languages {
+                    containers.push(Environment::new(&lesson.path, &language));
+                }
+            }
+        }
+        if containers
+            .iter()
+            .any(|env| self.docker_pending.contains(&env.name))
+        {
+            self.toast("Wait for the Docker operation to finish before deleting.");
+            return;
+        }
         let result = match &target {
+            DeleteTarget::Docker(_) => return,
             DeleteTarget::Lesson { path, .. } => self.store.delete_lesson(path),
             DeleteTarget::Subject { slug, .. } => self.store.delete_subject(slug),
         };
         match result {
             Ok(()) => {
+                for env in containers {
+                    self.manage_docker(env, Operation::Delete);
+                }
                 self.library_preview.clear();
                 self.library_preview_title.clear();
                 if let Err(error) = self.refresh_library() {
@@ -2299,6 +2677,7 @@ impl App {
                     ));
                 } else {
                     match target {
+                        DeleteTarget::Docker(_) => {}
                         DeleteTarget::Lesson { title, .. } => {
                             self.toast(format!("Deleted lesson {title}."));
                         }
@@ -2346,6 +2725,9 @@ impl App {
                     rows.push(TreeRow::Lesson {
                         summary: lesson.clone(),
                     });
+                    for language in &lesson.lab_languages {
+                        rows.push(TreeRow::Docker(Environment::new(&lesson.path, language)));
+                    }
                 }
             }
         }
@@ -2381,6 +2763,15 @@ impl App {
             return Ok(());
         };
         match row {
+            TreeRow::Docker(env) => {
+                self.library_preview_title = format!("Docker · {}", env.language);
+                self.library_preview = format!(
+                    "**Image:** {}\n\n**Container:** {}\n\nLocal only · no network · 512 MiB\n\nIdle containers stop after 15 minutes. Each run stops the container to clear temporary files. Your code stays in the lesson.",
+                    env.image().unwrap_or_default(),
+                    env.name
+                );
+                self.manage_docker(env.clone(), Operation::Status);
+            }
             TreeRow::Subject { slug, title, .. } => {
                 let path = self.store.subject_dir(slug).join("subject.md");
                 self.library_preview_title = format!("Subject · {title}");
@@ -2429,6 +2820,11 @@ impl App {
                     self.subject_override = Some(title);
                     self.focus = Focus::Goal;
                 }
+            }
+            Some(TreeRow::Docker(_)) => {
+                self.tab = Tab::Library;
+                self.focus = Focus::None;
+                self.select_tree_row(index).ok();
             }
             Some(TreeRow::Lesson { summary }) => {
                 if self.session_tx.is_some() {
@@ -2752,6 +3148,20 @@ impl App {
         }
     }
 
+    pub(super) fn provider_names(&self) -> Vec<String> {
+        self.config
+            .providers
+            .keys()
+            .cloned()
+            .chain(
+                crate::config::PRESETS
+                    .iter()
+                    .filter(|p| !self.config.providers.contains_key(p.0))
+                    .map(|p| p.0.to_owned()),
+            )
+            .collect()
+    }
+
     fn save_settings(&mut self) {
         if self.session_tx.is_some() {
             let desired = expand_tilde(self.settings.workspace.text().trim());
@@ -2874,7 +3284,11 @@ impl App {
                 .iter()
                 .position(|candidate| *candidate == field)
                 .unwrap_or(0);
-            let desired = position.saturating_sub(1) * 6;
+            let desired = if position < 2 {
+                0
+            } else {
+                self.provider_rows + (position / 2) * 4
+            };
             self.settings_scroll = desired;
         }
     }
@@ -2885,7 +3299,7 @@ impl App {
                 if self
                     .view
                     .as_ref()
-                    .is_some_and(|view| view.question.is_some())
+                    .is_some_and(|view| view.question.is_some() || view.lab.is_some())
                 {
                     vec![Focus::Thinking]
                 } else {
@@ -2931,7 +3345,7 @@ impl App {
         match self.tree_rows.get(self.library_selected) {
             Some(TreeRow::Subject { title, .. }) => Some(title.clone()),
             Some(TreeRow::Lesson { summary }) => Some(summary.subject_title.clone()),
-            None => None,
+            _ => None,
         }
     }
 }
@@ -3021,6 +3435,7 @@ fn fallback_subject(goal: &str) -> String {
 impl TreeRow {
     fn key(&self) -> String {
         match self {
+            TreeRow::Docker(env) => env.name.clone(),
             TreeRow::Subject { slug, .. } => format!("subject:{slug}"),
             TreeRow::Lesson { summary } => format!("lesson:{}", summary.id),
         }

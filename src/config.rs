@@ -65,6 +65,88 @@ pub struct ProviderConfig {
     pub headers: BTreeMap<String, String>,
 }
 
+pub(crate) const PRESETS: &[(&str, &str, &str, &str)] = &[
+    (
+        "openai",
+        "https://api.openai.com/v1",
+        "gpt-4.1",
+        "OPENAI_API_KEY",
+    ),
+    (
+        "anthropic",
+        "https://api.anthropic.com/v1",
+        "claude-sonnet-5-5",
+        "ANTHROPIC_API_KEY",
+    ),
+    (
+        "opencode",
+        "https://opencode.ai/inference/go/anthropic",
+        "deepseek-v4.1-flash",
+        "OPENCODE_API_KEY",
+    ),
+    (
+        "deepseek",
+        "https://api.deepseek.com/v1",
+        "deepseek-chat",
+        "DEEPSEEK_API_KEY",
+    ),
+    (
+        "gemini",
+        "https://generativelanguage.googleapis.com/v1beta/openai",
+        "gemini-2.5-flash",
+        "GEMINI_API_KEY",
+    ),
+    (
+        "openrouter",
+        "https://openrouter.ai/api/v1",
+        "openai/gpt-4.1",
+        "OPENROUTER_API_KEY",
+    ),
+    (
+        "groq",
+        "https://api.groq.com/openai/v1",
+        "llama-3.3-70b-versatile",
+        "GROQ_API_KEY",
+    ),
+    (
+        "mistral",
+        "https://api.mistral.ai/v1",
+        "mistral-large-latest",
+        "MISTRAL_API_KEY",
+    ),
+    ("xai", "https://api.x.ai/v1", "grok-4", "XAI_API_KEY"),
+    (
+        "together",
+        "https://api.together.xyz/v1",
+        "",
+        "TOGETHER_API_KEY",
+    ),
+    (
+        "fireworks",
+        "https://api.fireworks.ai/inference/v1",
+        "",
+        "FIREWORKS_API_KEY",
+    ),
+    ("ollama", "http://localhost:11434/v1", "llama3.1", ""),
+    ("lmstudio", "http://localhost:1234/v1", "", ""),
+    ("custom", "", "", ""),
+];
+
+pub(crate) fn preset(name: &str) -> Option<ProviderConfig> {
+    let &(_, url, model, env) = PRESETS.iter().find(|entry| entry.0 == name)?;
+    Some(ProviderConfig {
+        kind: if matches!(name, "opencode" | "anthropic") {
+            ApiKind::Anthropic
+        } else {
+            ApiKind::Openai
+        },
+        base_url: url.to_owned(),
+        model: model.to_owned(),
+        api_key_env: env.to_owned(),
+        ..ProviderConfig::default()
+    })
+}
+
 impl ProviderConfig {
     pub fn is_configured(&self) -> bool {
         !self.base_url.trim().is_empty() && !self.model.trim().is_empty()

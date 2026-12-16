@@ -15,6 +15,7 @@ pub struct TextInput {
     col: usize,
     anchor: Option<(usize, usize)>,
     geometry: Option<InputGeometry>,
+    pub code: bool,
     pub multiline: bool,
     pub masked: bool,
     pub placeholder: String,
@@ -46,6 +47,7 @@ impl TextInput {
             col: 0,
             anchor: None,
             geometry: None,
+            code: false,
             multiline: false,
             masked: false,
             placeholder: placeholder.into(),
@@ -95,6 +97,16 @@ impl TextInput {
         self.anchor = None;
         self.geometry = None;
         self.scroll = 0;
+    }
+
+    pub fn new_code_line(&mut self) {
+        let prefix: String = self.lines[self.row].chars().take(self.col).collect();
+        let indent: String = prefix.chars().take_while(|c| c.is_whitespace()).collect();
+        self.insert_str("\n");
+        self.insert_str(&indent);
+        if prefix.trim_end().ends_with([':', '{']) {
+            self.insert_str("    ");
+        }
     }
 
     pub fn insert_str(&mut self, value: &str) {
@@ -606,8 +618,17 @@ impl TextInput {
             .border_type(BorderType::Rounded)
             .border_style(border_style)
             .style(Style::default().bg(theme::PANEL));
-        let inner = block.inner(area);
+        let mut inner = block.inner(area);
         frame.render_widget(block, area);
+        let gutter = if self.code && inner.width >= 24 {
+            let width = u16::try_from(self.lines.len().to_string().len() + 1).unwrap_or(5);
+            let gutter = Rect::new(inner.x, inner.y, width, inner.height);
+            inner.x += width;
+            inner.width -= width;
+            Some(gutter)
+        } else {
+            None
+        };
         if inner.width == 0 || inner.height == 0 {
             return None;
         }
@@ -641,7 +662,7 @@ impl TextInput {
                     end: offset.saturating_add(visible.chars().count()),
                     text: visible,
                 };
-                styled_input_line(&visual, self.selection_range(), self.slash_end(0))
+                styled_input_line(&visual, self.selection_range(), self.slash_end(0), false)
             };
             frame.render_widget(
                 Paragraph::new(line).style(Style::default().bg(theme::PANEL)),
@@ -679,7 +700,25 @@ impl TextInput {
             single_offset: 0,
             visual: visual_lines.clone(),
         });
-        let empty = text.trim().is_empty();
+        if let Some(gutter) = gutter {
+            let numbers = visual_lines
+                .iter()
+                .skip(self.scroll)
+                .take(usize::from(inner.height))
+                .map(|line| {
+                    if line.start == 0 {
+                        Line::from((line.row + 1).to_string())
+                    } else {
+                        Line::default()
+                    }
+                })
+                .collect::<Vec<_>>();
+            frame.render_widget(
+                Paragraph::new(numbers).style(Style::default().fg(theme::FAINT)),
+                gutter,
+            );
+        }
+        let empty = !self.code && text.trim().is_empty();
         let selection = self.selection_range();
         let lines: Vec<Line<'static>> = if empty && !self.placeholder.is_empty() {
             wrap_plain(&self.placeholder, width)
@@ -692,7 +731,7 @@ impl TextInput {
                 .iter()
                 .skip(self.scroll)
                 .take(usize::from(inner.height))
-                .map(|line| styled_input_line(line, selection, self.slash_end(line.row)))
+                .map(|line| styled_input_line(line, selection, self.slash_end(line.row), self.code))
                 .collect()
         };
         frame.render_widget(
@@ -713,6 +752,7 @@ fn styled_input_line(
     line: &VisualLine,
     selection: Option<((usize, usize), (usize, usize))>,
     slash_end: Option<usize>,
+    code: bool,
 ) -> Line<'static> {
     if line.text.is_empty() {
         return Line::default();
@@ -720,7 +760,14 @@ fn styled_input_line(
     let mut spans = Vec::new();
     let mut current = String::new();
     let mut current_style = None;
+    let mut quote = None;
     for (offset, character) in line.text.chars().enumerate() {
+        let quoted = quote.is_some() || matches!(character, '\'' | '"' | '`');
+        if quote == Some(character) {
+            quote = None;
+        } else if quote.is_none() && quoted {
+            quote = Some(character);
+        }
         let index = line.start.saturating_add(offset);
         let selected = selection.is_some_and(|((start_row, start_col), (end_row, end_col))| {
             if line.row < start_row || line.row > end_row {
@@ -737,6 +784,10 @@ fn styled_input_line(
         });
         let style = if selected {
             Style::default().fg(theme::TEXT).bg(theme::SELECTED)
+        } else if code && quoted {
+            Style::default().fg(theme::TEAL)
+        } else if code && (character.is_ascii_digit() || "(){}[]".contains(character)) {
+            Style::default().fg(theme::ACCENT)
         } else if slash_end.is_some_and(|end| index < end) {
             Style::default()
                 .fg(theme::ACCENT)
@@ -1155,7 +1206,7 @@ mod tests {
             end: 27,
             text: "/model deepseek-v4.1-flash".to_owned(),
         };
-        let styled = styled_input_line(&line, None, Some(6));
+        let styled = styled_input_line(&line, None, Some(6), false);
         assert_eq!(styled.spans[0].content.as_ref(), "/model");
         assert_eq!(styled.spans[1].content.as_ref(), " deepseek-v4.1-flash");
         let plain = styled_input_line(
@@ -1167,6 +1218,7 @@ mod tests {
             },
             None,
             None,
+            false,
         );
         assert_eq!(plain.spans.len(), 1);
     }

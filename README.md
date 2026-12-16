@@ -102,7 +102,9 @@ The release workflow builds Linux and Windows archives on version tags.
 
 ## Configure a provider
 
-Open **Settings** in the app, or create `~/.config/studybug/config.toml`:
+**Settings** lists saved providers first, then presets for OpenAI, Anthropic, OpenCode Go (`opencode`), DeepSeek, Gemini, OpenRouter, Groq, Mistral, xAI, Together, Fireworks, Ollama and LM Studio. Use `custom` for another compatible server. Choose a profile, confirm the model ID available to your account or local server, enter a key if needed, then **Test connection** and **Save**. Presets are editable starting points, not a live model catalog. Use a new profile name for a different server.
+
+Alternatively, create `~/.config/studybug/config.toml`:
 
 ```toml
 workspace = "/home/you/Documents/StudyBug"
@@ -141,6 +143,34 @@ Slash commands work in the goal box:
 | `/help` | List commands |
 
 The command name is highlighted, matching commands appear in the footer, and Tab completes the command.
+
+### Coding and cybersecurity labs
+
+Try a goal like “Teach me Python functions by summarizing synthetic log entries.” Hands-on teaching steps place a single-file editor beside the explanation after your prediction. The tutor receives your OS family for context. Exercises run in Linux containers, not your host shell. Cybersecurity lessons can cover cryptography, protocol reasoning, security architecture, forensics, secure coding and self-contained puzzles.
+
+The planner chooses a language. When the lab opens, StudyBug starts a local container for that lesson and language without running the starter. Open **Docker** in the editor or choose the nested **Docker · language** row in the Study or Library tree. **Start** creates or restarts it, **Refresh** checks its state, **Stop** shuts it down and **Delete** removes the container after confirmation. The lesson, draft and image remain. The next run can recreate it. Idle containers stop after 15 minutes, and completed runs stop immediately to clear temporary files.
+
+- **F5** saves and runs the current file. The output pane compares stdout with the exercise target when supplied. **PgUp/PgDn** scroll output while editing. **Check** moves on to the transfer question, not a code grade.
+- **Ctrl+S** saves a draft to `lab-N.txt` in the lesson directory. Resuming that step restores it. Code changes and output stay local; the editor does not send them to the tutor.
+- **Run** requires a local Docker engine with Linux containers. If a built-in image is missing, **Pull** in the Docker panel downloads the displayed image and starts the container. No automatic downloads, workspace mounts or fallback to host execution. Each run uses a non-root user, no network, a read-only root, temporary scratch space, a 12-second program limit, 512 MiB memory and 16 KiB per output stream. Containers share a kernel and are not a VM security boundary.
+
+| Language | Local image |
+|---|---|
+| Python, SQL (SQLite) | `python:3.13-slim` |
+| JavaScript, TypeScript (type stripping) | `node:22-slim` |
+| Java (`Main.java`) | `eclipse-temurin:17-jdk` |
+| C, C++ | `gcc:14` |
+| Rust | `rust:1-slim` |
+| Go | `golang:1.24` |
+| Ruby | `ruby:3-slim` |
+| PHP | `php:8-cli` |
+| Bash | `debian:bookworm-slim` |
+
+Any language can be edited. For another runtime, use a lowercase alphanumeric ID such as `kotlin` and supply a trusted local `studybug-lab-kotlin:latest` image containing `sh`, `sleep`, GNU `timeout` and `/usr/local/bin/run-lab`. The executable reads source from stdin, works in `/tmp` as UID 65534 and writes results to stdout. There is no interactive program input or package installation.
+
+### Inspecting diagrams
+
+Open the question diagram for a larger preview. Arrow keys step through plotted samples, data points, vector components, bars or flowchart connections. **T** switches between the image and the data table. Text-only terminals show the table directly for structured visuals.
 
 ### Editing and navigation
 

@@ -5,6 +5,7 @@ pub mod dictation;
 mod fsutil;
 pub mod graph;
 pub mod import;
+mod lab;
 pub mod llm;
 pub mod markdown;
 pub mod mcp;

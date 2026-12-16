@@ -156,6 +156,10 @@ pub struct QuestionVisual {
     #[serde(default)]
     pub title: String,
     #[serde(default)]
+    pub x_label: String,
+    #[serde(default)]
+    pub y_label: String,
+    #[serde(default)]
     pub x_range: Option<[f64; 2]>,
     #[serde(default)]
     pub y_range: Option<[f64; 2]>,
@@ -288,7 +292,15 @@ impl QuestionVisual {
                     y0.is_finite() && y1.is_finite() && y0 < y1,
                     "y_range is invalid",
                 )?;
-                ensure(!self.series.is_empty(), "function plots need a series")?;
+                ensure(
+                    !self.series.is_empty()
+                        || (!self.markers.is_empty()
+                            && self.markers.iter().all(|m| {
+                                (x0..=x1).contains(&m.x)
+                                    && m.y.is_some_and(|y| (y0..=y1).contains(&y))
+                            })),
+                    "plots need a series or visible data points",
+                )?;
                 ensure(self.series.len() <= 6, "a plot can have at most six series")?;
                 for series in &self.series {
                     ensure(
@@ -640,7 +652,18 @@ impl MeasurePlan {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Lab {
+    pub language: String,
+    pub task: String,
+    pub starter: String,
+    #[serde(default)]
+    pub expected: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct PlanStep {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lab: Option<Lab>,
     pub concept: String,
     #[serde(default)]
     pub depends_on: Vec<String>,
@@ -734,6 +757,22 @@ impl LessonPlan {
                 step.explanation.trim().len() >= 40,
                 &format!("step {} explanation is too thin", index + 1),
             )?;
+            if let Some(lab) = &step.lab {
+                ensure(
+                    !lab.task.trim().is_empty()
+                        && !lab.language.is_empty()
+                        && lab.language.len() <= 32
+                        && lab
+                            .language
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'+'),
+                    "lab needs a task and lowercase language ID",
+                )?;
+                ensure(
+                    lab.starter.len() <= 65536 && lab.expected.len() <= 4096,
+                    "lab is too large",
+                )?;
+            }
             step.prediction.validate()?;
             step.check.validate()?;
         }
@@ -1108,6 +1147,7 @@ pub struct SubjectProgress {
 
 #[derive(Clone, Debug)]
 pub struct LessonSummary {
+    pub lab_languages: Vec<String>,
     pub id: String,
     pub subject_slug: String,
     pub subject_title: String,
@@ -1192,6 +1232,7 @@ mod tests {
         let mut plan = LessonPlan {
             title: "Physics".to_owned(),
             steps: vec![PlanStep {
+                lab: None,
                 concept: "vectors".to_owned(),
                 depends_on: Vec::new(),
                 objective: "Use vectors.".to_owned(),
@@ -1245,6 +1286,7 @@ mod tests {
         let plan = LessonPlan {
             title: "I am severly behind in my AP".to_owned(),
             steps: vec![PlanStep {
+                lab: None,
                 concept: "1-D Kinematics".to_owned(),
                 depends_on: Vec::new(),
                 objective: "Describe motion".to_owned(),

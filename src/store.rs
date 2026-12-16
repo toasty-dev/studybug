@@ -445,7 +445,16 @@ impl Store {
                     .iter()
                     .filter(|answer| answer.correct)
                     .count();
+                let mut lab_languages = Vec::new();
+                if let Some(plan) = &lesson.plan {
+                    for lab in plan.steps.iter().filter_map(|step| step.lab.as_ref()) {
+                        if !lab_languages.contains(&lab.language) {
+                            lab_languages.push(lab.language.clone());
+                        }
+                    }
+                }
                 lessons.push(LessonSummary {
+                    lab_languages,
                     id: lesson.id.clone(),
                     subject_slug: lesson.subject_slug.clone(),
                     subject_title: lesson.subject_title.clone(),
@@ -756,6 +765,12 @@ impl Store {
                     "{}\n\n",
                     truncate_chars(&step.explanation, 1600)
                 ));
+                if let Some(lab) = &step.lab {
+                    out.push_format(format_args!(
+                        "**{} lab**: {}\n\n```{}\n{}\n```\n\n",
+                        lab.language, lab.task, lab.language, lab.starter
+                    ));
+                }
             }
             if !plan.practice_focus.is_empty() {
                 out.push_format(format_args!(

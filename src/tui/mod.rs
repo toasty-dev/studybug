@@ -386,6 +386,7 @@ mod tests {
     fn question_view(question: QuestionSpec) -> SessionView {
         SessionView {
             revision: 1,
+            lab: None,
             phase: Phase::Practice,
             title: "1-D Kinematics".to_owned(),
             subject: "Physics".to_owned(),
@@ -453,6 +454,137 @@ mod tests {
         let text = screen(&mut app, 120, 40);
         assert!(text.contains("Diagram"));
         assert!(text.contains("straight line rising"));
+        let rect = app
+            .hitboxes
+            .iter()
+            .find(|h| matches!(h.action, Action::OpenQuestionDiagram))
+            .unwrap()
+            .rect;
+        app.handle_ui_event(UiEvent::Input(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        })));
+        key(&mut app, KeyCode::Right);
+        assert!(screen(&mut app, 120, 40).contains("▶ v = 4t  ·  x = 0.25  ·  y = 1"));
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local Docker with eclipse-temurin:17-jdk"]
+    async fn lab_tree_smoke() {
+        let (mut app, _dir, mut events) = fixture_with_events();
+        let (subject, _) = app.store.find_or_create_subject("Coding", "").unwrap();
+        let mut lesson = app
+            .store
+            .create_lesson(&subject, "Practice Java", "Methods")
+            .unwrap();
+        let lab = crate::model::Lab {
+            language: "java".into(),
+            task: "Return a number".into(),
+            starter: "unfinished".into(),
+            expected: "42".into(),
+        };
+        let question = sample_question("Predict the return value");
+        let step = serde_json::json!({"concept":"Methods","explanation":"Return a number", "lab":lab, "prediction":question,"check":question});
+        lesson.plan =
+            Some(serde_json::from_value(serde_json::json!({"steps":[step,step]})).unwrap());
+        app.store.save_lesson(&lesson).unwrap();
+        let mut view = question_view(question);
+        view.question = None;
+        view.phase = Phase::Teach;
+        view.lesson_path = app.store.lesson_dir(&lesson);
+        view.lab = Some((0, lab));
+        app.tab = Tab::Study;
+        app.session_tx = Some(tokio::sync::mpsc::channel(1).0);
+        app.handle_ui_event(UiEvent::Session(crate::session::SessionEvent::View(
+            Box::new(view),
+        )));
+        let mut receive = async |app: &mut App| {
+            let event = timeout(Duration::from_secs(20), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            app.handle_ui_event(event);
+        };
+        receive(&mut app).await;
+        assert_eq!(
+            app.tree_rows
+                .iter()
+                .filter(|r| matches!(r, TreeRow::Docker(_)))
+                .count(),
+            1
+        );
+        let _ = screen(&mut app, 120, 40);
+        let rect = app
+            .hitboxes
+            .iter()
+            .find(|h| matches!(h.action, Action::OpenDocker))
+            .unwrap()
+            .rect;
+        app.handle_ui_event(UiEvent::Input(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        })));
+        receive(&mut app).await;
+        let text = screen(&mut app, 120, 40);
+        assert!(
+            text.contains("Docker · java") && text.contains("running") && text.contains("Stop"),
+            "{text}"
+        );
+        key(&mut app, KeyCode::Delete);
+        assert!(screen(&mut app, 120, 40).contains("Delete this container?"));
+        key(&mut app, KeyCode::Enter);
+        receive(&mut app).await;
+        assert!(screen(&mut app, 120, 40).contains("Deleted"));
+        assert!(app.store.lesson_dir(&lesson).join("lesson.json").exists());
+    }
+
+    #[tokio::test]
+    async fn lab_edits_are_saved_and_restored_without_running() {
+        let (mut app, dir) = fixture();
+        app.tab = Tab::Study;
+        let mut view = question_view(sample_question("Checkpoint"));
+        view.question = None;
+        view.phase = Phase::Teach;
+        view.lesson_path = dir.path().to_owned();
+        view.lab = Some((
+            0,
+            crate::model::Lab {
+                language: "python".into(),
+                task: "Finish the function".into(),
+                starter: "def answer():".into(),
+                expected: "42".into(),
+            },
+        ));
+        let event = || UiEvent::Session(crate::session::SessionEvent::View(Box::new(view.clone())));
+        app.handle_ui_event(event());
+        let text = screen(&mut app, 120, 40);
+        assert!(text.contains("Run · F5") && text.contains("Target: 42"));
+        key(&mut app, KeyCode::Enter);
+        app.handle_ui_event(UiEvent::Input(Event::Paste("return 42".into())));
+        app.handle_ui_event(UiEvent::Input(Event::Key(KeyEvent::new(
+            KeyCode::Char('s'),
+            KeyModifiers::CONTROL,
+        ))));
+        app.handle_ui_event(event());
+        assert_eq!(app.thinking.text(), "def answer():\n    return 42");
+        assert!(!app.lab_running);
+    }
+
+    #[tokio::test]
+    async fn presets_work_from_keyboard_and_clear_pending_keys() {
+        let (mut app, _dir) = fixture();
+        app.settings.api_key.set_text("unsaved");
+        app.focus = Focus::Setting(SettingsField::Provider);
+        key(&mut app, KeyCode::Down);
+        key(&mut app, KeyCode::Down);
+        assert_eq!(app.settings.kind.text(), "anthropic");
+        assert_eq!(app.settings.api_key.text(), "");
+        let text = screen(&mut app, 72, 22);
+        assert!(text.contains("lmstudio") && text.contains("custom"));
     }
 
     #[tokio::test]
@@ -560,6 +692,7 @@ mod tests {
 
         app.view = Some(SessionView {
             revision: 1,
+            lab: None,
             phase: Phase::Practice,
             title: "Vectors".to_owned(),
             subject: "Geometry".to_owned(),
@@ -776,6 +909,16 @@ mod tests {
             Some("example-model")
         );
         assert!(app.tutor.is_some());
+        app.settings.base_url.set_text("https://another.example/v1");
+        app.handle_ui_event(UiEvent::Input(Event::Key(KeyEvent::new(
+            KeyCode::Char('s'),
+            KeyModifiers::CONTROL,
+        ))));
+        assert!(!app.settings_ok);
+        assert_eq!(
+            app.config.active().unwrap().base_url,
+            "https://api.example.com/v1"
+        );
     }
 
     #[tokio::test]
@@ -890,6 +1033,7 @@ mod tests {
             },
             TreeRow::Lesson {
                 summary: LessonSummary {
+                    lab_languages: Vec::new(),
                     id: "lesson-1".to_owned(),
                     subject_slug: "geometry".to_owned(),
                     subject_title: "Geometry".to_owned(),

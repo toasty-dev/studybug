@@ -207,11 +207,78 @@ fn chart_header(width: u32, height: u32, title: &str) -> String {
     out
 }
 
+pub(crate) fn inspection_rows(v: &QuestionVisual) -> Vec<String> {
+    let mut rows = Vec::new();
+    match v.kind {
+        VisualKind::FunctionPlot | VisualKind::NumberLine => {
+            for m in &v.markers {
+                let x = format_number(m.x);
+                rows.push(m.y.map_or_else(
+                    || format!("{}  {x}", m.label),
+                    |y| format!("{}  ({x}, {})", m.label, format_number(y)),
+                ));
+            }
+            if let Some([lo, hi]) = v.x_range {
+                for series in &v.series {
+                    let Ok(f) =
+                        meval::Expr::from_str(&series.expression).and_then(|expr| expr.bind("x"))
+                    else {
+                        continue;
+                    };
+                    let label = if series.label.is_empty() {
+                        &series.expression
+                    } else {
+                        &series.label
+                    };
+                    for step in 0..=20 {
+                        let x = lo + (hi - lo) * f64::from(step) / 20.0;
+                        let y = f(x);
+                        let value = if y.is_finite() {
+                            format_number(y)
+                        } else {
+                            "undefined".to_owned()
+                        };
+                        rows.push(format!(
+                            "{label}  ·  x = {}  ·  y = {value}",
+                            format_number(x)
+                        ));
+                    }
+                }
+            }
+        }
+        VisualKind::Flowchart => {
+            for node in &v.nodes {
+                rows.push(format!("{}  {}", node.label, node.detail));
+                for edge in v.edges.iter().filter(|e| e.from == node.id) {
+                    if let Some(target) = v.nodes.iter().find(|n| n.id == edge.to) {
+                        rows.push(format!("{} → {}  {}", node.label, target.label, edge.label));
+                    }
+                }
+            }
+        }
+        VisualKind::Bars => rows.extend(
+            v.bars
+                .iter()
+                .map(|b| format!("{}  {}", b.label, format_number(b.value))),
+        ),
+        VisualKind::Vectors => rows.extend(v.vectors.iter().map(|a| {
+            format!(
+                "{}  Δx = {}  Δy = {}",
+                a.label,
+                format_number(a.dx),
+                format_number(a.dy)
+            )
+        })),
+    }
+    rows
+}
+
 fn function_plot_svg(visual: &QuestionVisual) -> Result<String> {
     let [x0, x1] = visual.x_range.context("function plot needs x_range")?;
     let [y0, y1] = visual.y_range.context("function plot needs y_range")?;
     let (left, right, top, bottom) = (76.0, 604.0, 72.0, 344.0);
     let mut out = chart_header(640, 400, &visual.title);
+    out.push_format(format_args!(r#"<text x="340" y="389" class="label" text-anchor="middle">{}</text><text transform="translate(16 208) rotate(-90)" text-anchor="middle" class="label">{}</text>"#,escape(&truncate(&visual.x_label,48)),escape(&truncate(&visual.y_label,32))));
     draw_grid(
         &mut out,
         GridRange {
@@ -259,16 +326,17 @@ fn function_plot_svg(visual: &QuestionVisual) -> Result<String> {
             ));
         }
         if !series.label.is_empty() {
-            let legend_y = 58.0 + index as f64 * 17.0;
+            let legend_y = 54.0 + (index / 3) as f64 * 14.0;
+            let legend_x = left + (index % 3) as f64 * 178.0;
             out.push_format(format_args!(
                 "<line x1=\"{}\" y1=\"{}\" x2=\"{}\" y2=\"{}\" stroke=\"{color}\" stroke-width=\"2.6\"/>\n<text x=\"{}\" y=\"{}\" class=\"small\">{}</text>\n",
-                right - 154.0,
+                legend_x,
                 legend_y - 4.0,
-                right - 138.0,
+                legend_x + 16.0,
                 legend_y - 4.0,
-                right - 132.0,
+                legend_x + 22.0,
                 legend_y,
-                escape(&series.label)
+                escape(&truncate(&series.label,21))
             ));
         }
     }
@@ -1273,6 +1341,7 @@ mod tests {
 
     fn lesson() -> LessonState {
         let step = PlanStep {
+            lab: None,
             concept: "matrices".to_owned(),
             depends_on: Vec::new(),
             objective: "Understand why a matrix acts on a vector.".to_owned(),
@@ -1303,6 +1372,16 @@ mod tests {
         let image = rasterize(&svg).expect("rasterized lesson map");
         assert!(image.width() > 100);
         assert!(image.height() > 100);
+    }
+
+    #[test]
+    fn scatter_points_have_escaped_axis_labels_and_inspectable_values() {
+        let mut plot: QuestionVisual = serde_json::from_str(r#"{"kind":"function_plot","x_label":"Time <s>","y_label":"Distance (m)","x_range":[0,5],"y_range":[0,10],"markers":[{"label":"A","x":1,"y":2}]}"#).unwrap();
+        let svg = structured_visual_svg(&plot).unwrap();
+        assert!(svg.contains("Time &lt;s&gt;") && svg.contains("Distance (m)"));
+        assert_eq!(inspection_rows(&plot), ["A  (1, 2)"]);
+        plot.markers[0].y = None;
+        assert!(plot.validate().is_err());
     }
 
     #[test]
@@ -1391,6 +1470,11 @@ mod tests {
             }],
             ..QuestionVisual::default()
         };
+        assert!(
+            inspection_rows(&flow)
+                .iter()
+                .any(|r| r.contains("Start → End  then"))
+        );
         let svg = structured_visual_svg(&flow).unwrap();
         assert!(svg.contains("Process"));
         assert!(svg.contains("then"));

@@ -8,6 +8,7 @@ use super::widgets::{
 };
 use crate::graph;
 use crate::graph::SubjectGraph;
+use crate::lab::Operation;
 use crate::markdown;
 use crate::model::{LessonState, Phase};
 use crate::store::short_time;
@@ -285,6 +286,10 @@ impl App {
     }
 
     fn render_study(&mut self, frame: &mut Frame, area: Rect) {
+        if self.view.as_ref().is_some_and(|v| v.lab.is_some()) {
+            self.render_session(frame, area);
+            return;
+        }
         let chunks = Layout::horizontal([Constraint::Percentage(30), Constraint::Percentage(70)])
             .split(area);
         self.render_study_sidebar(frame, chunks[0]);
@@ -364,6 +369,10 @@ impl App {
                 theme::PANEL
             };
             let line = match row {
+                TreeRow::Docker(env) => Line::styled(
+                    format!("    └ Docker · {}", env.language),
+                    Style::default().fg(theme::TEAL),
+                ),
                 TreeRow::Subject {
                     title, expanded, ..
                 } => {
@@ -796,6 +805,96 @@ impl App {
             height: area.height,
         };
         if area.height < 8 || area.width < 30 {
+            return;
+        }
+        if let Some((_, lab)) = &view.lab {
+            let [title, work, console, buttons] = Layout::vertical([
+                Constraint::Length(1),
+                Constraint::Min(4),
+                Constraint::Length((area.height / 4).clamp(3, 8)),
+                Constraint::Length(3),
+            ])
+            .areas(area);
+            Self::render_session_title(frame, title, &view);
+            let [lesson, editor] =
+                Layout::horizontal([Constraint::Percentage(40), Constraint::Percentage(60)])
+                    .areas(work);
+            self.render_session_body(frame, lesson, &view);
+            let focused = self.focus == Focus::Thinking;
+            let cursor = self.thinking.render(frame, editor, focused);
+            if focused {
+                self.cursor = cursor;
+            }
+            self.hitboxes.push(Hitbox {
+                rect: editor,
+                action: Action::Focus(Focus::Thinking),
+            });
+            let (row, col) = self.thinking.cursor();
+            frame.render_widget(
+                Paragraph::new(format!(
+                    " {} · {}:{} · Ctrl+S save ",
+                    lab.language,
+                    row + 1,
+                    col + 1
+                ))
+                .style(Style::default().fg(theme::TEAL)),
+                Rect::new(editor.x + 1, editor.y, editor.width.saturating_sub(2), 1),
+            );
+            let lines = wrap_plain(
+                &self.lab_output,
+                usize::from(console.width.saturating_sub(2)),
+            );
+            self.lab_scroll = self.lab_scroll.min(
+                u16::try_from(lines.len())
+                    .unwrap_or(u16::MAX)
+                    .saturating_sub(console.height.saturating_sub(2)),
+            );
+            frame.render_widget(
+                Paragraph::new(lines.join("\n"))
+                    .scroll((self.lab_scroll, 0))
+                    .block(
+                        Block::bordered()
+                            .title(" Output · PgUp/PgDn ")
+                            .border_style(Style::default().fg(theme::BORDER)),
+                    ),
+                console,
+            );
+            let [run, docker, next, finish] =
+                Layout::horizontal([Constraint::Ratio(1, 4); 4]).areas(buttons);
+            let env = crate::lab::Environment::new(&view.lesson_path, &lab.language);
+            let pending = self.docker_pending.contains(&env.name);
+            self.button(
+                frame,
+                docker,
+                if pending { "Docker ..." } else { "Docker" },
+                ButtonKind::Secondary,
+                true,
+                Action::OpenDocker,
+            );
+            self.button(
+                frame,
+                run,
+                "Run · F5",
+                ButtonKind::Primary,
+                !self.lab_running && !self.busy && !self.lab_load_failed && !pending,
+                Action::RunLab,
+            );
+            self.button(
+                frame,
+                next,
+                "Check",
+                ButtonKind::Secondary,
+                !self.busy,
+                Action::Continue,
+            );
+            self.button(
+                frame,
+                finish,
+                "Finish",
+                ButtonKind::Secondary,
+                !self.busy,
+                Action::Finish,
+            );
             return;
         }
         let has_question = view.question.is_some();
@@ -1467,6 +1566,10 @@ impl App {
                 theme::PANEL
             };
             let line = match row {
+                TreeRow::Docker(env) => Line::styled(
+                    format!("    └ Docker · {}", env.language),
+                    Style::default().fg(theme::TEAL),
+                ),
                 TreeRow::Subject {
                     title,
                     expanded,
@@ -1541,6 +1644,55 @@ impl App {
                 width: inner_right.width,
                 height: inner_right.height - buttons_height - 1,
             };
+            if let Some(TreeRow::Docker(env)) = self.tree_rows.get(self.library_selected) {
+                let pending = self.docker_pending.contains(&env.name);
+                let status = self
+                    .docker_status
+                    .get(&env.name)
+                    .map_or("Unknown", String::as_str);
+                let can_pull = env
+                    .image()
+                    .is_ok_and(|image| !image.starts_with("studybug-lab-"));
+                let text = format!("**Status:** {status}\n\n{}", self.library_preview);
+                render_markdown_scrolled(
+                    frame,
+                    body,
+                    &text,
+                    &mut self.library_scroll,
+                    theme::PANEL,
+                );
+                let buttons = Rect::new(
+                    inner_right.x,
+                    inner_right.bottom() - 3,
+                    inner_right.width,
+                    3,
+                );
+                let mut actions = vec![
+                    ("Start", Operation::Start),
+                    ("Stop", Operation::Stop),
+                    ("Refresh", Operation::Status),
+                ];
+                if can_pull
+                    && (status.starts_with("Error:")
+                        || status == "Not created"
+                        || status == "Deleted")
+                {
+                    actions.push(("Pull", Operation::Pull));
+                }
+                actions.push(("Delete", Operation::Delete));
+                let count = actions.len() as u16;
+                for (i, (label, op)) in actions.into_iter().enumerate() {
+                    let width = buttons.width / count;
+                    let rect = Rect::new(buttons.x + i as u16 * width, buttons.y, width, 3);
+                    let kind = match op {
+                        Operation::Start => ButtonKind::Primary,
+                        Operation::Delete => ButtonKind::Danger,
+                        _ => ButtonKind::Secondary,
+                    };
+                    self.button(frame, rect, label, kind, !pending, Action::Docker(op));
+                }
+                return;
+            }
             render_markdown_scrolled(
                 frame,
                 body,
@@ -2223,7 +2375,7 @@ impl App {
             },
             "Clear stored key",
             ButtonKind::Danger,
-            true,
+            self.secrets.has_key(self.settings.provider.text().trim()),
             Action::SettingsClearKey,
         );
         let status_rect = Rect {
@@ -2275,111 +2427,94 @@ impl App {
         };
         let mut y =
             i32::from(fields_area.y) - i32::try_from(self.settings_scroll).unwrap_or(i32::MAX);
-        let mut total = 0_usize;
-        for field in SettingsField::ALL {
-            let input_height = if field == SettingsField::Mcp { 7 } else { 3 };
-            let label_height = 1_u16;
-            let gap = 1_u16;
-            let block_height = label_height + input_height + gap;
-            total += block_height as usize;
-            let labels = [
-                (SettingsField::Workspace, "Workspace"),
-                (SettingsField::Provider, "Provider"),
-                (SettingsField::Kind, "API style"),
-                (SettingsField::BaseUrl, "Base URL"),
-                (SettingsField::Model, "Model"),
-                (
-                    SettingsField::Effort,
-                    "Effort (auto/low/medium/high/xhigh/max)",
-                ),
-                (SettingsField::KeyEnv, "API key environment variable"),
-                (SettingsField::KeyFile, "API key file"),
-                (SettingsField::ApiKey, "API key"),
-                (SettingsField::Dictation, "Dictation (on/off)"),
-                (SettingsField::Mcp, "MCP servers (JSON)"),
-            ];
-            let label = labels
-                .iter()
-                .find(|(candidate, _)| *candidate == field)
-                .map_or("", |(_, label)| *label);
-            let label_y = y;
-            let input_y = y + i32::from(label_height);
-            if label_y >= i32::from(fields_area.y) && label_y < i32::from(fields_area.bottom()) {
+        let mut chip_x = x;
+        let start_y = y;
+        for name in self.provider_names() {
+            let label = format!(
+                " {} ",
+                fit_width(&name, usize::from(width.saturating_sub(4)))
+            );
+            let size = u16::try_from(label.width()).unwrap_or(width);
+            if chip_x + size > x + width - 1 {
+                y += 1;
+                chip_x = x;
+            }
+            if y >= i32::from(fields_area.y) && y < i32::from(fields_area.bottom()) {
+                let rect = Rect::new(chip_x, y as u16, size, 1);
+                let style = if name == provider {
+                    Style::default()
+                        .fg(theme::ACCENT)
+                        .bg(theme::SELECTED)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(theme::TEAL).bg(theme::PANEL)
+                };
+                frame.render_widget(Paragraph::new(Span::styled(label, style)), rect);
+                self.hitboxes.push(Hitbox {
+                    rect,
+                    action: Action::LoadProvider(name),
+                });
+            }
+            chip_x += size + 1;
+        }
+        y += 2;
+        self.provider_rows = usize::try_from(y - start_y).unwrap_or(0);
+        for (index, field) in SettingsField::ALL.into_iter().enumerate() {
+            let wide = field == SettingsField::Mcp;
+            let field_width = if wide { width - 1 } else { (width - 3) / 2 };
+            let field_x = if index % 2 == 0 {
+                x
+            } else {
+                x + field_width + 2
+            };
+            let height = if wide { 7 } else { 3 };
+            let label = match field {
+                SettingsField::Provider => "Provider  ↑ ↓",
+                SettingsField::Model => "Model ID",
+                SettingsField::ApiKey => "API key · stored locally",
+                SettingsField::Effort => "Reasoning effort",
+                SettingsField::BaseUrl => "Endpoint · base URL",
+                SettingsField::Kind => "API style · openai / anthropic",
+                SettingsField::KeyEnv => "API key environment variable",
+                SettingsField::KeyFile => "API key file · optional",
+                SettingsField::Workspace => "Workspace",
+                SettingsField::Dictation => "Voice dictation",
+                SettingsField::Mcp => "MCP servers · JSON",
+            };
+            let focused = self.focus == Focus::Setting(field);
+            if y >= i32::from(fields_area.y) && y < i32::from(fields_area.bottom()) {
                 draw_field_label(
                     frame,
-                    Rect {
-                        x,
-                        y: label_y as u16,
-                        width,
-                        height: 1,
-                    },
+                    Rect::new(field_x, y as u16, field_width, 1),
                     label,
-                    self.focus == Focus::Setting(field),
+                    focused,
                 );
             }
-            if input_y >= i32::from(fields_area.y)
-                && input_y + i32::from(input_height) <= i32::from(fields_area.bottom())
+            if y + 1 >= i32::from(fields_area.y)
+                && y + 1 + i32::from(height) <= i32::from(fields_area.bottom())
             {
-                let input_rect = Rect {
-                    x,
-                    y: input_y as u16,
-                    width,
-                    height: input_height,
-                };
-                let focused = self.focus == Focus::Setting(field);
+                let rect = Rect::new(field_x, (y + 1) as u16, field_width, height);
                 if field == SettingsField::Effort {
-                    self.render_effort_slider(frame, input_rect, focused);
+                    self.render_effort_slider(frame, rect, focused);
                 } else if field == SettingsField::Dictation {
-                    self.render_dictation_toggle(frame, input_rect, focused);
+                    self.render_dictation_toggle(frame, rect, focused);
                 } else if let Some(input) = self.settings.field_mut(field) {
-                    let cursor = input.render(frame, input_rect, focused);
-                    if let Some(cursor) = cursor {
-                        self.cursor = Some(cursor);
+                    let cursor = input.render(frame, rect, focused);
+                    if focused {
+                        self.cursor = cursor;
                     }
-                }
-                if !matches!(field, SettingsField::Effort | SettingsField::Dictation) {
                     self.hitboxes.push(Hitbox {
-                        rect: input_rect,
+                        rect,
                         action: Action::Focus(Focus::Setting(field)),
                     });
                 }
             }
-            if field == SettingsField::Provider {
-                let chip_y = input_y + i32::from(input_height);
-                if chip_y >= i32::from(fields_area.y) && chip_y < i32::from(fields_area.bottom()) {
-                    let current = self.settings.provider.text().trim().to_owned();
-                    let mut chip_x = x;
-                    for name in self.config.providers.keys() {
-                        let label = format!(" {name} ");
-                        let chip_width = u16::try_from(label.chars().count()).unwrap_or(1);
-                        if chip_x.saturating_add(chip_width) > x.saturating_add(width) {
-                            break;
-                        }
-                        let style = if name == &current {
-                            Style::default()
-                                .fg(theme::ACCENT)
-                                .bg(theme::SELECTED)
-                                .add_modifier(Modifier::BOLD)
-                        } else {
-                            Style::default().fg(theme::TEAL).bg(theme::BACKDROP)
-                        };
-                        let rect = Rect {
-                            x: chip_x,
-                            y: chip_y as u16,
-                            width: chip_width,
-                            height: 1,
-                        };
-                        frame.render_widget(Paragraph::new(Span::styled(label, style)), rect);
-                        self.hitboxes.push(Hitbox {
-                            rect,
-                            action: Action::LoadProvider(name.clone()),
-                        });
-                        chip_x = chip_x.saturating_add(chip_width + 1);
-                    }
-                }
+            if index % 2 == 1 || wide {
+                y += i32::from(height) + 1;
             }
-            y += i32::from(block_height);
         }
+        y += 1;
+        let mut total = usize::try_from(y - start_y).unwrap_or(0);
         let profile_title_y = y;
         if profile_title_y >= i32::from(fields_area.y)
             && profile_title_y < i32::from(fields_area.bottom())
@@ -2611,7 +2746,53 @@ impl App {
         };
         let prepared = visuals::whiteboard_svg(&preview.svg);
         let mut rendered = false;
-        if let Some(picker) = self.image_picker.clone() {
+        if let Some(row) = preview.rows.get(preview.selected) {
+            let toggle = if self.image_picker.is_some() {
+                if preview.table { "T graph" } else { "T table" }
+            } else {
+                ""
+            };
+            frame.render_widget(
+                Paragraph::new(format!(
+                    "← {} / {} →  {toggle}  {row}",
+                    preview.selected + 1,
+                    preview.rows.len()
+                ))
+                .style(
+                    Style::default()
+                        .fg(theme::DIAGRAM_TEXT)
+                        .bg(theme::DIAGRAM_BG),
+                ),
+                Rect::new(inner.x, image_area.bottom(), inner.width, 1),
+            );
+        }
+        if preview.table && !preview.rows.is_empty() {
+            let height = usize::from(image_area.height.saturating_sub(1));
+            let start = preview
+                .selected
+                .saturating_sub(height / 2)
+                .min(preview.rows.len().saturating_sub(height));
+            let mut lines = vec![Line::from(preview.alt.clone())];
+            for (i, row) in preview.rows.iter().enumerate().skip(start).take(height) {
+                lines.push(if i == preview.selected {
+                    Line::styled(
+                        format!("▶ {row}"),
+                        Style::default().add_modifier(Modifier::BOLD),
+                    )
+                } else {
+                    Line::from(format!("  {row}"))
+                });
+            }
+            frame.render_widget(
+                Paragraph::new(lines).style(
+                    Style::default()
+                        .fg(theme::DIAGRAM_TEXT)
+                        .bg(theme::DIAGRAM_BG),
+                ),
+                image_area,
+            );
+            rendered = true;
+        } else if let Some(picker) = self.image_picker.clone() {
             let key = hash_text(&format!("{prepared}:{:.3}", preview.zoom));
             if self
                 .diagram_preview_cache
@@ -2889,15 +3070,20 @@ impl App {
 
     fn render_confirm_delete(&mut self, frame: &mut Frame, area: Rect, target: &DeleteTarget) {
         let (title, name, detail) = match target {
+            DeleteTarget::Docker(env) => (
+                " Delete this container? ",
+                env.name.as_str(),
+                "The lesson, saved code and local image stay on disk.",
+            ),
             DeleteTarget::Lesson { title, .. } => (
                 " Delete this lesson? ",
                 title.as_str(),
-                "This removes the lesson folder, its answers, and its diagrams. The subject stays.",
+                "Removes the lesson, answers, drafts and lab containers.",
             ),
             DeleteTarget::Subject { title, .. } => (
                 " Delete this subject? ",
                 title.as_str(),
-                "This removes the subject and every lesson inside it.",
+                "Removes the subject, all lessons and their lab containers.",
             ),
         };
         let rect = centered(area, area.width.saturating_sub(8).min(66), 10);
